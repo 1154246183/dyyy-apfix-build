@@ -6,7 +6,7 @@ on:
 
 jobs:
   build:
-    runs-on: macos-13
+    runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
 
@@ -24,13 +24,11 @@ jobs:
       - name: Prepare Theos
         uses: huami1314/theos-action@main
 
-      - name: Setup GNU Make
-        run: echo "$(brew --prefix)/opt/make/libexec/gnubin" >> $GITHUB_PATH
 
       - name: Build
         run: |
           make clean || true
-          make package FINALPACKAGE=1 -j$(sysctl -n hw.ncpu)
+          make package FINALPACKAGE=1 -j$(nproc)
 
       - name: Collect dylib
         run: |
@@ -38,7 +36,7 @@ jobs:
           echo "found: $DYLIB"
           cp "$DYLIB" ./DYYYAPFix.dylib
           file ./DYYYAPFix.dylib
-          md5sum ./DYYYAPFix.dylib || md5 ./DYYYAPFix.dylib
+          md5sum ./DYYYAPFix.dylib
 
       - uses: actions/upload-artifact@v4
         with:
