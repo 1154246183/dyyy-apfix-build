@@ -1,4 +1,4 @@
-// DYYYAPFix v3.31 — 抖音 41.4「自动播放下一条」修复
+// DYYYAPFix v3.32 — 抖音 41.4「自动播放下一条」修复
 //
 // v1.2 的经验：15 个开关全部 hook 成功，但一条 advance 都没有 —— 抖音用的是
 // 自研 TTVideoEngine + TTMetalView 渲染，不走 AVPlayerLayer，所以
@@ -1020,6 +1020,29 @@ static BOOL APShortTouchClick(UIView *view) {
                 @try { aidStr = [[rm valueForKey:@"anchorId"] description]; } @catch (NSException *e) {}
             }
         } @catch (NSException *e) {}
+        @try {
+            id frag3 = gLotteryFragment;
+            id rs3 = [frag3 valueForKey:@"roomService"];
+            id rm3 = nil;
+            @try { rm3 = [rs3 valueForKey:@"roomModel"]; } @catch (NSException *e) {}
+            APLog(@"roomService=%@ roomModel=%@", NSStringFromClass([rs3 class]), NSStringFromClass([rm3 class]));
+            if (rm3) {
+                unsigned int n3 = 0;
+                Ivar *ivs3 = class_copyIvarList([rm3 class], &n3);
+                NSMutableString *ms3 = [NSMutableString string];
+                for (unsigned int i3 = 0; i3 < n3 && i3 < 30; i3++) {
+                    const char *nm3 = ivar_getName(ivs3[i3]);
+                    if (!nm3) continue;
+                    NSString *k3 = [NSString stringWithUTF8String:nm3];
+                    @try {
+                        id v3 = [rm3 valueForKey:k3];
+                        if (v3) [ms3 appendFormat:@"%@=%@;", k3, [v3 description]];
+                    } @catch (NSException *e) {}
+                }
+                free(ivs3);
+                APLog(@"roomModel ivars: %@", ms3.length > 500 ? [ms3 substringToIndex:500] : ms3);
+            }
+        } @catch (NSException *e) {}
         NSString *u = @"sslocal://webcast_lynxview?type=popup&url=https%3A%2F%2Flf-webcast-sourcecdn-tos.bytegecko.com%2Fobj%2Fbyte-gurd-source%2Fwebcast%2Ffalcon%2Fdouyin%2Fmp_live_lynx_lottery%2Flottery_involve%2Findex%2Ftemplate.js&load_taro=0&height_percent=100&width_percent=100&open_animate=0&mask_click_disable=0&lottery_from_source=icon&bdhm_bid=mp_live_lynx&bdhm_pid=lottery_involve&gravity=bottom&rate_height=700";
         NSMutableString *mu = [NSMutableString stringWithString:u];
         if (lotteryId) [mu appendFormat:@"&lottery_id=%@", lotteryId];
@@ -1708,7 +1731,7 @@ __attribute__((constructor)) static void DYYYAPFixInit(void) {
     gLock = [[NSLock alloc] init];
 
     NSString *app = [[NSBundle mainBundle] bundleIdentifier];
-    APLog(@"==== DYYYAPFix v3.31 boot app=%@ ====", app);
+    APLog(@"==== DYYYAPFix v3.32 boot app=%@ ====", app);
     if (![app isEqualToString:@"com.ss.iphone.ugc.Aweme"]) return;
 
     APScanAll("ctor");
