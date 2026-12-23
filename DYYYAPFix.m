@@ -1,4 +1,4 @@
-// DYYYAPFix v3.38 — 抖音 41.4「自动播放下一条」修复
+// DYYYAPFix v3.39 — 抖音 41.4「自动播放下一条」修复
 //
 // v1.2 的经验：15 个开关全部 hook 成功，但一条 advance 都没有 —— 抖音用的是
 // 自研 TTVideoEngine + TTMetalView 渲染，不走 AVPlayerLayer，所以
@@ -862,6 +862,13 @@ static void APHookShowArea(id self, SEL _cmd, id area, id roomId) {
     APLog(@"HOOK showShortTouchArea: area=%@", NSStringFromClass([area class]));
     if (gOrigShowArea) ((void (*)(id, SEL, id, id))gOrigShowArea)(self, _cmd, area, roomId);
 }
+static __weak id gCommentFragment = nil;
+static IMP gOrigCommentMount = NULL;
+static void APHookCommentMount(id self, SEL _cmd) {
+    gCommentFragment = self;
+    APLog(@"HOOK comment componentMount: %@", NSStringFromClass([self class]));
+    if (gOrigCommentMount) ((void (*)(id, SEL))gOrigCommentMount)(self, _cmd);
+}
 static __weak id gLotteryFragment = nil;
 static IMP gOrigLotteryMount = NULL;
 static IMP gOrigLotteryItemClick = NULL;
@@ -1306,6 +1313,25 @@ static void APFudaiDumpA11y(void) {
     APLog(@"fudai-a11y dumped len=%ld", (long)out.length);
 }
 
+static NSString *APFudaiFindConditionContent(void) {
+    __block NSString *res = nil;
+    for (UIWindow *win in APAllWindows()) {
+        if (res) break;
+        APFudaiWalk(win, ^(UIView *v, BOOL *stop) {
+            if (res) { *stop = YES; return; }
+            NSString *t = APFudaiText(v);
+            if (!t.length) return;
+            NSRange r1 = [t rangeOfString:@"发送评论:"];
+            NSRange r2 = [t rangeOfString:@"发送评论："];
+            NSRange r = r1.location != NSNotFound ? r1 : r2;
+            if (r.location == NSNotFound) return;
+            NSString *c = [[t substringFromIndex:r.location + r.length] stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+            if (c.length >= 1) res = c;
+        });
+    }
+    return res;
+}
+
 static UIView *APFudaiFindJoin(void) {
     NSArray<NSString *> *keys = APFudaiJoinKeys();
     __block UIView *best = nil;
@@ -1663,6 +1689,8 @@ static void APFudaiTick(void) {
         if (lastJoinTap > 0 && CACurrentMediaTime() - lastJoinTap < 8.0) return;
         lastJoinTap = CACurrentMediaTime();
         NSString *t = APFudaiText(join);
+        NSString *cond = APFudaiFindConditionContent();
+        APLog(@"fudai: join cond=%@", cond ?: @"?");
         BOOL ok = APTapView(join);
         APLog(@"fudai: tap join %@ text=%@ ok=%d",
               NSStringFromClass([join class]), t.length ? t : @"-", ok);
@@ -1677,6 +1705,21 @@ static void APFudaiTick(void) {
         static BOOL lotteryHooked = NO;
         if (!lotteryHooked) {
             lotteryHooked = YES;
+            Class cf = NSClassFromString(@"HTSLiveCommentFragment");
+            if (cf) {
+                Method cm = class_getInstanceMethod(cf, NSSelectorFromString(@"componentMount"));
+                if (cm) {
+                    gOrigCommentMount = method_setImplementation(cm, (IMP)APHookCommentMount);
+                    APLog(@"fudai-hook: comment componentMount hooked (orig=%d)", gOrigCommentMount != NULL);
+                }
+                Method cs = class_getInstanceMethod(cf, NSSelectorFromString(@"sendComment:enterSource:requestSource:trackParams:completion:"));
+                if (cs) APLog(@"fudai-hook: sendComment enc=%s", method_getTypeEncoding(cs));
+                Class cst = NSClassFromString(@"HTSLiveCommentStore");
+                if (cst) {
+                    Method csm = class_getInstanceMethod(cst, NSSelectorFromString(@"sendCommentWithCommentContext:completion:"));
+                    if (csm) APLog(@"fudai-hook: store sendComment enc=%s", method_getTypeEncoding(csm));
+                }
+            }
             Class lf = NSClassFromString(@"IESLiveLotteryFragment");
             if (lf) {
                 Method m = class_getInstanceMethod(lf, NSSelectorFromString(@"componentMount"));
@@ -1787,7 +1830,7 @@ __attribute__((constructor)) static void DYYYAPFixInit(void) {
     gLock = [[NSLock alloc] init];
 
     NSString *app = [[NSBundle mainBundle] bundleIdentifier];
-    APLog(@"==== DYYYAPFix v3.38 boot app=%@ ====", app);
+    APLog(@"==== DYYYAPFix v3.39 boot app=%@ ====", app);
     if (![app isEqualToString:@"com.ss.iphone.ugc.Aweme"]) return;
 
     APScanAll("ctor");
