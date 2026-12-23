@@ -1,4 +1,4 @@
-// DYYYAPFix v3.16 — 抖音 41.4「自动播放下一条」修复
+// DYYYAPFix v3.17 — 抖音 41.4「自动播放下一条」修复
 //
 // v1.2 的经验：15 个开关全部 hook 成功，但一条 advance 都没有 —— 抖音用的是
 // 自研 TTVideoEngine + TTMetalView 渲染，不走 AVPlayerLayer，所以
@@ -1333,7 +1333,11 @@ static void APFudaiDumpClassInfo(void) {
                                    @"AnnieLiveBizAnnieXCardView", @"BDXLynxView", @"LynxView",
                                    @"IESLiveConfigurableShortTouchView", @"IESLiveConfigurableShortTouchModel",
                                    @"IESLiveShortTouchItem", @"IESLiveShortTouchActionDataSource",
-                                   @"IESLiveConfigurableShortTouchFragment", @"IESLiveShortTouchActionFragment"];
+                                   @"IESLiveConfigurableShortTouchFragment", @"IESLiveShortTouchActionFragment",
+                                   @"IESLiveLotteryRouter", @"IESLiveLotteryFragment", @"IESLiveLotteryStore",
+                                   @"IESLiveLotteryActionMethodImpl", @"IESLiveLotteryPiperHandler",
+                                   @"IESLiveLotteryActionParamModel", @"IESLiveLotteryFloatingView",
+                                   @"IESLiveLotteryApi", @"IESLiveLotteryConfig"];
     for (NSString *name in names) {
         Class c = NSClassFromString(name);
         if (!c) { APLog(@"fudai-cls: %@ NOT FOUND", name); continue; }
@@ -1502,7 +1506,7 @@ __attribute__((constructor)) static void DYYYAPFixInit(void) {
     gLock = [[NSLock alloc] init];
 
     NSString *app = [[NSBundle mainBundle] bundleIdentifier];
-    APLog(@"==== DYYYAPFix v3.16 boot app=%@ ====", app);
+    APLog(@"==== DYYYAPFix v3.17 boot app=%@ ====", app);
     if (![app isEqualToString:@"com.ss.iphone.ugc.Aweme"]) return;
 
     APScanAll("ctor");
