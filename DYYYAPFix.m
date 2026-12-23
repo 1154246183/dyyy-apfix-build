@@ -1,4 +1,4 @@
-// DYYYAPFix v3.22 — 抖音 41.4「自动播放下一条」修复
+// DYYYAPFix v3.23 — 抖音 41.4「自动播放下一条」修复
 //
 // v1.2 的经验：15 个开关全部 hook 成功，但一条 advance 都没有 —— 抖音用的是
 // 自研 TTVideoEngine + TTMetalView 渲染，不走 AVPlayerLayer，所以
@@ -937,6 +937,16 @@ static void APHookItemDidClick(id self, SEL _cmd) {
     if (gOrigItemDidClick) ((void (*)(id, SEL))gOrigItemDidClick)(self, _cmd);
 }
 
+static IMP gOrigActionCall = NULL;
+static void APHookActionCall(id self, SEL _cmd, id paramModel, id completion) {
+    @try {
+        id t = [paramModel valueForKey:@"type"];
+        id lid = [paramModel valueForKey:@"lotteryId"];
+        APLog(@"HOOK lotteryAction call: type=%@ lotteryId=%@", t ?: @"?", lid ?: @"?");
+    } @catch (NSException *e) { APLog(@"HOOK lotteryAction err=%@", e.name); }
+    if (gOrigActionCall) ((void (*)(id, SEL, id, id))gOrigActionCall)(self, _cmd, paramModel, completion);
+}
+
 static void APInstallShortTouchHooks(void) {
     static BOOL done = NO;
     if (done) return;
@@ -1530,6 +1540,11 @@ static void APFudaiTick(void) {
                 if (m5) gOrigOpenPage = method_setImplementation(m5, (IMP)APHookOpenPage);
                 Method m6 = class_getInstanceMethod(lf, NSSelectorFromString(@"lotteryItemDidClick"));
                 if (m6) gOrigItemDidClick = method_setImplementation(m6, (IMP)APHookItemDidClick);
+                Class am = NSClassFromString(@"IESLiveLotteryActionMethodImpl");
+                if (am) {
+                    Method m7 = class_getInstanceMethod(am, NSSelectorFromString(@"callWithParamModel:completionHandler:"));
+                    if (m7) gOrigActionCall = method_setImplementation(m7, (IMP)APHookActionCall);
+                }
                 APLog(@"fudai-hook: lottery extras auth=%d open=%d page=%d didClick=%d",
                       gOrigCheckAuth != NULL, gOrigRealOpen != NULL, gOrigOpenPage != NULL, gOrigItemDidClick != NULL);
             }
@@ -1615,7 +1630,7 @@ __attribute__((constructor)) static void DYYYAPFixInit(void) {
     gLock = [[NSLock alloc] init];
 
     NSString *app = [[NSBundle mainBundle] bundleIdentifier];
-    APLog(@"==== DYYYAPFix v3.22 boot app=%@ ====", app);
+    APLog(@"==== DYYYAPFix v3.23 boot app=%@ ====", app);
     if (![app isEqualToString:@"com.ss.iphone.ugc.Aweme"]) return;
 
     APScanAll("ctor");
