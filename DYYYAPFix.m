@@ -1,4 +1,4 @@
-// DYYYAPFix v3.30 — 抖音 41.4「自动播放下一条」修复
+// DYYYAPFix v3.31 — 抖音 41.4「自动播放下一条」修复
 //
 // v1.2 的经验：15 个开关全部 hook 成功，但一条 advance 都没有 —— 抖音用的是
 // 自研 TTVideoEngine + TTMetalView 渲染，不走 AVPlayerLayer，所以
@@ -994,8 +994,41 @@ static BOOL APShortTouchClick(UIView *view) {
     static NSTimeInterval lastOpen = 0;
     if (CACurrentMediaTime() - lastOpen > 20.0) {
         lastOpen = CACurrentMediaTime();
+        // 模板里打开时要带 lottery_id / room_id / anchor_id 等参数，缺了会被 handler 丢掉
+        NSString *lotteryId = nil, *ridStr = nil, *aidStr = nil;
+        @try {
+            id area = [target valueForKey:@"area"];
+            NSString *desc = [area description];
+            NSRange r = [desc rangeOfString:@"lottery_id"];
+            if (r.location != NSNotFound) {
+                NSUInteger i = r.location + r.length;
+                NSUInteger L = desc.length;
+                while (i < L) { unichar c = [desc characterAtIndex:i]; if (c >= '0' && c <= '9') break; i++; }
+                NSUInteger st = i;
+                while (i < L) { unichar c = [desc characterAtIndex:i]; if (c < '0' || c > '9') break; i++; }
+                if (i - st >= 5) lotteryId = [desc substringWithRange:NSMakeRange(st, i - st)];
+            }
+        } @catch (NSException *e) {}
+        @try {
+            id frag2 = gLotteryFragment;
+            id rs = [frag2 valueForKey:@"roomService"];
+            @try { ridStr = [[rs valueForKey:@"roomId"] description]; } @catch (NSException *e) {}
+            @try { aidStr = [[rs valueForKey:@"anchorId"] description]; } @catch (NSException *e) {}
+            if (!ridStr) {
+                id rm = [rs valueForKey:@"roomModel"];
+                @try { ridStr = [[rm valueForKey:@"roomId"] description]; } @catch (NSException *e) {}
+                @try { aidStr = [[rm valueForKey:@"anchorId"] description]; } @catch (NSException *e) {}
+            }
+        } @catch (NSException *e) {}
         NSString *u = @"sslocal://webcast_lynxview?type=popup&url=https%3A%2F%2Flf-webcast-sourcecdn-tos.bytegecko.com%2Fobj%2Fbyte-gurd-source%2Fwebcast%2Ffalcon%2Fdouyin%2Fmp_live_lynx_lottery%2Flottery_involve%2Findex%2Ftemplate.js&load_taro=0&height_percent=100&width_percent=100&open_animate=0&mask_click_disable=0&lottery_from_source=icon&bdhm_bid=mp_live_lynx&bdhm_pid=lottery_involve&gravity=bottom&rate_height=700";
-        NSURL *url = [NSURL URLWithString:u];
+        NSMutableString *mu = [NSMutableString stringWithString:u];
+        if (lotteryId) [mu appendFormat:@"&lottery_id=%@", lotteryId];
+        if (ridStr) [mu appendFormat:@"&room_id=%@", ridStr];
+        if (aidStr) [mu appendFormat:@"&anchor_id=%@", aidStr];
+        [mu appendString:@"&is_new_life_lottery=1&lottery_enter_page=livebroadcasting&lottery_enter_method=click_lottery_short_touch_icon&hasInvolved=0&location_permission=false"];
+        APLog(@"lottery_involve url params: lottery=%@ room=%@ anchor=%@", lotteryId ?: @"?", ridStr ?: @"?", aidStr ?: @"?");
+        NSString *u2 = mu;
+        NSURL *url = [NSURL URLWithString:u2];
         dispatch_async(dispatch_get_main_queue(), ^{
             // 先用直播间自己的 schema handler（直播间 URL 只认 IESLiveURLSchemaHandlerImpl）
             id frag = gLotteryFragment;
@@ -1675,7 +1708,7 @@ __attribute__((constructor)) static void DYYYAPFixInit(void) {
     gLock = [[NSLock alloc] init];
 
     NSString *app = [[NSBundle mainBundle] bundleIdentifier];
-    APLog(@"==== DYYYAPFix v3.30 boot app=%@ ====", app);
+    APLog(@"==== DYYYAPFix v3.31 boot app=%@ ====", app);
     if (![app isEqualToString:@"com.ss.iphone.ugc.Aweme"]) return;
 
     APScanAll("ctor");
