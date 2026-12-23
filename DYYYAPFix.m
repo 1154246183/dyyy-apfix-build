@@ -1,4 +1,4 @@
-// DYYYAPFix v3.17 — 抖音 41.4「自动播放下一条」修复
+// DYYYAPFix v3.18 — 抖音 41.4「自动播放下一条」修复
 //
 // v1.2 的经验：15 个开关全部 hook 成功，但一条 advance 都没有 —— 抖音用的是
 // 自研 TTVideoEngine + TTMetalView 渲染，不走 AVPlayerLayer，所以
@@ -862,6 +862,32 @@ static void APHookShowArea(id self, SEL _cmd, id area, id roomId) {
     APLog(@"HOOK showShortTouchArea: area=%@", NSStringFromClass([area class]));
     if (gOrigShowArea) ((void (*)(id, SEL, id, id))gOrigShowArea)(self, _cmd, area, roomId);
 }
+static __weak id gLotteryFragment = nil;
+static IMP gOrigLotteryMount = NULL;
+static IMP gOrigLotteryItemClick = NULL;
+
+static void APHookLotteryMount(id self, SEL _cmd) {
+    gLotteryFragment = self;
+    APLog(@"HOOK lottery componentMount: %@", NSStringFromClass([self class]));
+    if (gOrigLotteryMount) ((void (*)(id, SEL))gOrigLotteryMount)(self, _cmd);
+}
+
+static void APHookLotteryItemClick(id self, SEL _cmd) {
+    gLotteryFragment = self;
+    APLog(@"HOOK lotteryItemClick");
+    if (gOrigLotteryItemClick) ((void (*)(id, SEL))gOrigLotteryItemClick)(self, _cmd);
+}
+
+static BOOL APLotteryItemClick(void) {
+    id frag = gLotteryFragment;
+    if (!frag) { APLog(@"lottery: no fragment captured"); return NO; }
+    SEL sel = NSSelectorFromString(@"lotteryItemClick");
+    if (![frag respondsToSelector:sel]) return NO;
+    ((void (*)(id, SEL))objc_msgSend)(frag, sel);
+    APLog(@"lottery: called lotteryItemClick");
+    return YES;
+}
+
 static void APInstallShortTouchHooks(void) {
     static BOOL done = NO;
     if (done) return;
@@ -905,6 +931,7 @@ static BOOL APShortTouchClick(UIView *view) {
     ((void (*)(id, SEL, UIView *, BOOL))objc_msgSend)(del, sel, target, useLynx);
     APLog(@"shorttouch click: del=%@ view=%@ useLynx=%d",
           NSStringFromClass([del class]), NSStringFromClass([target class]), useLynx);
+    APLotteryItemClick();
     return YES;
 }
 
@@ -1426,6 +1453,21 @@ static void APFudaiTick(void) {
     APFudaiDumpRuntime();
     APFudaiDumpClassInfo();
     APInstallShortTouchHooks();
+    {
+        Class lf = NSClassFromString(@"IESLiveLotteryFragment");
+        if (lf) {
+            Method m = class_getInstanceMethod(lf, NSSelectorFromString(@"componentMount"));
+            if (m) {
+                gOrigLotteryMount = method_setImplementation(m, (IMP)APHookLotteryMount);
+                APLog(@"fudai-hook: lottery componentMount hooked (orig=%d)", gOrigLotteryMount != NULL);
+            }
+            Method m2 = class_getInstanceMethod(lf, NSSelectorFromString(@"lotteryItemClick"));
+            if (m2) {
+                gOrigLotteryItemClick = method_setImplementation(m2, (IMP)APHookLotteryItemClick);
+                APLog(@"fudai-hook: lottery lotteryItemClick hooked (orig=%d)", gOrigLotteryItemClick != NULL);
+            }
+        }
+    }
     APFudaiDumpProtocols();
     APFudaiDiag(NO, entry != nil);
     APFudaiDumpTree();
@@ -1506,7 +1548,7 @@ __attribute__((constructor)) static void DYYYAPFixInit(void) {
     gLock = [[NSLock alloc] init];
 
     NSString *app = [[NSBundle mainBundle] bundleIdentifier];
-    APLog(@"==== DYYYAPFix v3.17 boot app=%@ ====", app);
+    APLog(@"==== DYYYAPFix v3.18 boot app=%@ ====", app);
     if (![app isEqualToString:@"com.ss.iphone.ugc.Aweme"]) return;
 
     APScanAll("ctor");
