@@ -1,4 +1,4 @@
-// DYYYAPFix v3.20 — 抖音 41.4「自动播放下一条」修复
+// DYYYAPFix v3.21 — 抖音 41.4「自动播放下一条」修复
 //
 // v1.2 的经验：15 个开关全部 hook 成功，但一条 advance 都没有 —— 抖音用的是
 // 自研 TTVideoEngine + TTMetalView 渲染，不走 AVPlayerLayer，所以
@@ -881,6 +881,20 @@ static void APHookLotteryItemClick(id self, SEL _cmd) {
 static BOOL APLotteryItemClick(void) {
     id frag = gLotteryFragment;
     if (!frag) { APLog(@"lottery: no fragment captured"); return NO; }
+    // 状态诊断
+    @try {
+        id val = nil;
+        val = [frag valueForKey:@"lotteryPannelViewShowing"];
+        id act = [frag valueForKey:@"lotteryActivityIsShowing"];
+        id forbid = [frag valueForKey:@"shouldForbidInteract"];
+        id item = [frag valueForKey:@"shortTouchitem"];
+        id autoShow = [frag valueForKey:@"autoShowLottery"];
+        id store = [frag valueForKey:@"store"];
+        APLog(@"lottery state: panel=%@ activity=%@ forbid=%@ autoShow=%@ item=%@ store=%@",
+              val ?: @"?", act ?: @"?", forbid ?: @"?", autoShow ?: @"?",
+              item ? NSStringFromClass([item class]) : @"nil",
+              store ? NSStringFromClass([store class]) : @"nil");
+    } @catch (NSException *e) { APLog(@"lottery state err=%@", e.name); }
     SEL sel = NSSelectorFromString(@"lotteryItemClick");
     if (![frag respondsToSelector:sel]) return NO;
     ((void (*)(id, SEL))objc_msgSend)(frag, sel);
@@ -1583,7 +1597,7 @@ __attribute__((constructor)) static void DYYYAPFixInit(void) {
     gLock = [[NSLock alloc] init];
 
     NSString *app = [[NSBundle mainBundle] bundleIdentifier];
-    APLog(@"==== DYYYAPFix v3.20 boot app=%@ ====", app);
+    APLog(@"==== DYYYAPFix v3.21 boot app=%@ ====", app);
     if (![app isEqualToString:@"com.ss.iphone.ugc.Aweme"]) return;
 
     APScanAll("ctor");
