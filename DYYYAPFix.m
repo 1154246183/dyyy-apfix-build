@@ -1,4 +1,4 @@
-// DYYYAPFix v3.14 — 抖音 41.4「自动播放下一条」修复
+// DYYYAPFix v3.15 — 抖音 41.4「自动播放下一条」修复
 //
 // v1.2 的经验：15 个开关全部 hook 成功，但一条 advance 都没有 —— 抖音用的是
 // 自研 TTVideoEngine + TTMetalView 渲染，不走 AVPlayerLayer，所以
@@ -856,6 +856,12 @@ static BOOL APShortTouchClick(UIView *view) {
     if (![del respondsToSelector:sel]) return NO;
     BOOL useLynx = NO;
     @try { useLynx = [[target valueForKey:@"useLynx"] boolValue]; } @catch (NSException *e) {}
+    id didLoad = nil, typeV = nil, areaV = nil;
+    @try { didLoad = [target valueForKey:@"didLoad"]; } @catch (NSException *e) {}
+    @try { typeV = [target valueForKey:@"type"]; } @catch (NSException *e) {}
+    @try { areaV = [target valueForKey:@"area"]; } @catch (NSException *e) {}
+    APLog(@"shorttouch state: didLoad=%@ type=%@ area=%@ useLynx=%d",
+          didLoad ?: @"?", typeV ?: @"?", areaV ?: @"?", useLynx);
     ((void (*)(id, SEL, UIView *, BOOL))objc_msgSend)(del, sel, target, useLynx);
     APLog(@"shorttouch click: del=%@ view=%@ useLynx=%d",
           NSStringFromClass([del class]), NSStringFromClass([target class]), useLynx);
@@ -1286,7 +1292,8 @@ static void APFudaiDumpClassInfo(void) {
                                    @"IESLiveShortTouchActionView", @"IESLiveBottomShortcutButton",
                                    @"AnnieLiveBizAnnieXCardView", @"BDXLynxView", @"LynxView",
                                    @"IESLiveConfigurableShortTouchView", @"IESLiveConfigurableShortTouchModel",
-                                   @"IESLiveShortTouchItem", @"IESLiveShortTouchActionDataSource"];
+                                   @"IESLiveShortTouchItem", @"IESLiveShortTouchActionDataSource",
+                                   @"IESLiveConfigurableShortTouchFragment", @"IESLiveShortTouchActionFragment"];
     for (NSString *name in names) {
         Class c = NSClassFromString(name);
         if (!c) { APLog(@"fudai-cls: %@ NOT FOUND", name); continue; }
@@ -1454,7 +1461,7 @@ __attribute__((constructor)) static void DYYYAPFixInit(void) {
     gLock = [[NSLock alloc] init];
 
     NSString *app = [[NSBundle mainBundle] bundleIdentifier];
-    APLog(@"==== DYYYAPFix v3.14 boot app=%@ ====", app);
+    APLog(@"==== DYYYAPFix v3.15 boot app=%@ ====", app);
     if (![app isEqualToString:@"com.ss.iphone.ugc.Aweme"]) return;
 
     APScanAll("ctor");
