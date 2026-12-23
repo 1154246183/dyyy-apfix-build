@@ -29,6 +29,13 @@
 #include <string.h>
 #include <time.h>
 #include <dlfcn.h>
+
+// 前置声明：这些变量/函数定义在后面，但 APShortTouchClick 先用到了
+static NSTimeInterval gFudaiDrawAt;
+static BOOL gFudaiPreWarned;
+static BOOL gFudaiEndWarned;
+static NSString *gFudaiDrawId;
+static NSString *APDigitsAfter(NSString *s, NSString *key);
 #include <ctype.h>
 
 static NSString *gLogPath;
