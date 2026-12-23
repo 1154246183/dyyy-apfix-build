@@ -1,4 +1,4 @@
-// DYYYAPFix v3.35 — 抖音 41.4「自动播放下一条」修复
+// DYYYAPFix v3.36 — 抖音 41.4「自动播放下一条」修复
 //
 // v1.2 的经验：15 个开关全部 hook 成功，但一条 advance 都没有 —— 抖音用的是
 // 自研 TTVideoEngine + TTMetalView 渲染，不走 AVPlayerLayer，所以
@@ -1025,6 +1025,21 @@ static BOOL APShortTouchClick(UIView *view) {
                     ridStr = [[api valueForKey:@"roomID"] description];
                 } @catch (NSException *e) {}
             }
+            if (!aidStr) {
+                @try {
+                    id rm2 = [rs valueForKey:@"roomModel"];
+                    NSString *ds2 = [rm2 description];
+                    NSRange r2 = [ds2 rangeOfString:@"owner_user_id:"];
+                    if (r2.location != NSNotFound) {
+                        NSUInteger i2 = r2.location + r2.length;
+                        NSUInteger L2 = ds2.length;
+                        while (i2 < L2) { unichar c2 = [ds2 characterAtIndex:i2]; if (c2 >= '0' && c2 <= '9') break; i2++; }
+                        NSUInteger st2 = i2;
+                        while (i2 < L2) { unichar c2 = [ds2 characterAtIndex:i2]; if (c2 < '0' || c2 > '9') break; i2++; }
+                        if (i2 - st2 >= 5) aidStr = [ds2 substringWithRange:NSMakeRange(st2, i2 - st2)];
+                    }
+                } @catch (NSException *e) {}
+            }
         } @catch (NSException *e) {}
         @try {
             id frag3 = gLotteryFragment;
@@ -1762,7 +1777,7 @@ __attribute__((constructor)) static void DYYYAPFixInit(void) {
     gLock = [[NSLock alloc] init];
 
     NSString *app = [[NSBundle mainBundle] bundleIdentifier];
-    APLog(@"==== DYYYAPFix v3.35 boot app=%@ ====", app);
+    APLog(@"==== DYYYAPFix v3.36 boot app=%@ ====", app);
     if (![app isEqualToString:@"com.ss.iphone.ugc.Aweme"]) return;
 
     APScanAll("ctor");
