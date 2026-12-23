@@ -1,4 +1,4 @@
-// DYYYAPFix v3.33 — 抖音 41.4「自动播放下一条」修复
+// DYYYAPFix v3.34 — 抖音 41.4「自动播放下一条」修复
 //
 // v1.2 的经验：15 个开关全部 hook 成功，但一条 advance 都没有 —— 抖音用的是
 // 自研 TTVideoEngine + TTMetalView 渲染，不走 AVPlayerLayer，所以
@@ -1049,6 +1049,22 @@ static BOOL APShortTouchClick(UIView *view) {
                         } @catch (NSException *e) {}
                     }
                 }
+                @try {
+                    id roomDesc = [rm3 description];
+                    if (roomDesc) {
+                        NSString *ds = [roomDesc isKindOfClass:[NSString class]] ? roomDesc : [roomDesc description];
+                        APLog(@"HTSLiveRoom desc=%@", ds.length > 1200 ? [ds substringToIndex:1200] : ds);
+                    }
+                } @catch (NSException *e) {}
+                @try {
+                    NSArray *k2 = @[@"anchorId", @"anchorUserId", @"anchorUid", @"ownerUserId", @"ownerId", @"anchorOpenId", @"openId"];
+                    for (NSString *k in k2) {
+                        if ([rs3 respondsToSelector:NSSelectorFromString(k)]) {
+                            id v = [rs3 performSelector:NSSelectorFromString(k)];
+                            APLog(@"roomService.%@=%@", k, v);
+                        }
+                    }
+                } @catch (NSException *e) {}
             }
         } @catch (NSException *e) {}
         NSString *u = @"sslocal://webcast_lynxview?type=popup&url=https%3A%2F%2Flf-webcast-sourcecdn-tos.bytegecko.com%2Fobj%2Fbyte-gurd-source%2Fwebcast%2Ffalcon%2Fdouyin%2Fmp_live_lynx_lottery%2Flottery_involve%2Findex%2Ftemplate.js&load_taro=0&height_percent=100&width_percent=100&open_animate=0&mask_click_disable=0&lottery_from_source=icon&bdhm_bid=mp_live_lynx&bdhm_pid=lottery_involve&gravity=bottom&rate_height=700";
@@ -1739,7 +1755,7 @@ __attribute__((constructor)) static void DYYYAPFixInit(void) {
     gLock = [[NSLock alloc] init];
 
     NSString *app = [[NSBundle mainBundle] bundleIdentifier];
-    APLog(@"==== DYYYAPFix v3.33 boot app=%@ ====", app);
+    APLog(@"==== DYYYAPFix v3.34 boot app=%@ ====", app);
     if (![app isEqualToString:@"com.ss.iphone.ugc.Aweme"]) return;
 
     APScanAll("ctor");
