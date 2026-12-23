@@ -1,4 +1,4 @@
-// DYYYAPFix v3.19 — 抖音 41.4「自动播放下一条」修复
+// DYYYAPFix v3.20 — 抖音 41.4「自动播放下一条」修复
 //
 // v1.2 的经验：15 个开关全部 hook 成功，但一条 advance 都没有 —— 抖音用的是
 // 自研 TTVideoEngine + TTMetalView 渲染，不走 AVPlayerLayer，所以
@@ -888,6 +888,27 @@ static BOOL APLotteryItemClick(void) {
     return YES;
 }
 
+static IMP gOrigCheckAuth = NULL;
+static void APHookCheckAuth(id self, SEL _cmd, id params) {
+    APLog(@"HOOK p_checkAuth: params=%@", params ? NSStringFromClass([params class]) : @"nil");
+    if (gOrigCheckAuth) ((void (*)(id, SEL, id))gOrigCheckAuth)(self, _cmd, params);
+}
+static IMP gOrigRealOpen = NULL;
+static void APHookRealOpen(id self, SEL _cmd, id params) {
+    APLog(@"HOOK p_realOpen: params=%@", params ? NSStringFromClass([params class]) : @"nil");
+    if (gOrigRealOpen) ((void (*)(id, SEL, id))gOrigRealOpen)(self, _cmd, params);
+}
+static IMP gOrigOpenPage = NULL;
+static void APHookOpenPage(id self, SEL _cmd) {
+    APLog(@"HOOK openLotteryPage");
+    if (gOrigOpenPage) ((void (*)(id, SEL))gOrigOpenPage)(self, _cmd);
+}
+static IMP gOrigItemDidClick = NULL;
+static void APHookItemDidClick(id self, SEL _cmd) {
+    APLog(@"HOOK lotteryItemDidClick");
+    if (gOrigItemDidClick) ((void (*)(id, SEL))gOrigItemDidClick)(self, _cmd);
+}
+
 static void APInstallShortTouchHooks(void) {
     static BOOL done = NO;
     if (done) return;
@@ -1469,6 +1490,16 @@ static void APFudaiTick(void) {
                     gOrigLotteryItemClick = method_setImplementation(m2, (IMP)APHookLotteryItemClick);
                     APLog(@"fudai-hook: lottery lotteryItemClick hooked (orig=%d)", gOrigLotteryItemClick != NULL);
                 }
+                Method m3 = class_getInstanceMethod(lf, NSSelectorFromString(@"p_checkAuthorizationAndShowLotteryPanelWithParams:"));
+                if (m3) gOrigCheckAuth = method_setImplementation(m3, (IMP)APHookCheckAuth);
+                Method m4 = class_getInstanceMethod(lf, NSSelectorFromString(@"p_realOpenLotteryPanelWithParams:"));
+                if (m4) gOrigRealOpen = method_setImplementation(m4, (IMP)APHookRealOpen);
+                Method m5 = class_getInstanceMethod(lf, NSSelectorFromString(@"openLotteryPage"));
+                if (m5) gOrigOpenPage = method_setImplementation(m5, (IMP)APHookOpenPage);
+                Method m6 = class_getInstanceMethod(lf, NSSelectorFromString(@"lotteryItemDidClick"));
+                if (m6) gOrigItemDidClick = method_setImplementation(m6, (IMP)APHookItemDidClick);
+                APLog(@"fudai-hook: lottery extras auth=%d open=%d page=%d didClick=%d",
+                      gOrigCheckAuth != NULL, gOrigRealOpen != NULL, gOrigOpenPage != NULL, gOrigItemDidClick != NULL);
             }
         }
     }
@@ -1552,7 +1583,7 @@ __attribute__((constructor)) static void DYYYAPFixInit(void) {
     gLock = [[NSLock alloc] init];
 
     NSString *app = [[NSBundle mainBundle] bundleIdentifier];
-    APLog(@"==== DYYYAPFix v3.19 boot app=%@ ====", app);
+    APLog(@"==== DYYYAPFix v3.20 boot app=%@ ====", app);
     if (![app isEqualToString:@"com.ss.iphone.ugc.Aweme"]) return;
 
     APScanAll("ctor");
