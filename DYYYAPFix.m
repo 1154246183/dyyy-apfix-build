@@ -1,4 +1,4 @@
-// DYYYAPFix v3.43 — 抖音 41.4「自动播放下一条」修复
+// DYYYAPFix v3.44 — 抖音 41.4「自动播放下一条」修复
 //
 // v1.2 的经验：15 个开关全部 hook 成功，但一条 advance 都没有 —— 抖音用的是
 // 自研 TTVideoEngine + TTMetalView 渲染，不走 AVPlayerLayer，所以
@@ -1855,14 +1855,8 @@ static void APFudaiTick(void) {
         NSString *t = APFudaiText(join);
         NSString *cond = APFudaiFindConditionContent();
         APLog(@"fudai: join cond=%@", cond ?: @"?");
-        if (cond && gCommentFragment) {
-            static NSTimeInterval lastSend = 0;
-            if (CACurrentMediaTime() - lastSend > 15.0) {
-                lastSend = CACurrentMediaTime();
-                BOOL sent = APSendLotteryComment(cond);
-                APLog(@"fudai: native comment sent=%d", sent);
-            }
-        }
+        // v3.44：关闭自动发评论 —— 之前每 15s 重发同一句被抖音判成刷屏禁言了
+        // 现在只保留点击尝试，不再调用 sendComment API。
         BOOL ok = APTapView(join);
         APLog(@"fudai: tap join %@ text=%@ ok=%d",
               NSStringFromClass([join class]), t.length ? t : @"-", ok);
@@ -2020,7 +2014,7 @@ __attribute__((constructor)) static void DYYYAPFixInit(void) {
     gLock = [[NSLock alloc] init];
 
     NSString *app = [[NSBundle mainBundle] bundleIdentifier];
-    APLog(@"==== DYYYAPFix v3.43 boot app=%@ ====", app);
+    APLog(@"==== DYYYAPFix v3.44 boot app=%@ ====", app);
     if (![app isEqualToString:@"com.ss.iphone.ugc.Aweme"]) return;
 
     APScanAll("ctor");
