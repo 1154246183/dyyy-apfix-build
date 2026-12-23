@@ -1,4 +1,4 @@
-// DYYYAPFix v3.15 — 抖音 41.4「自动播放下一条」修复
+// DYYYAPFix v3.16 — 抖音 41.4「自动播放下一条」修复
 //
 // v1.2 的经验：15 个开关全部 hook 成功，但一条 advance 都没有 —— 抖音用的是
 // 自研 TTVideoEngine + TTMetalView 渲染，不走 AVPlayerLayer，所以
@@ -841,6 +841,46 @@ static BOOL APSynthesizeTap(UIView *view, CGPoint point) {
 // 找到 view 所在的 UITableViewCell / UITableView，直接调 delegate 的 didSelectRow
 // 直接调 ConfigurableShortTouchView 的 delegate clickView:useLynx:
 // （协议 IESLiveConfigurableShortTouchViewDelegate 的点击回调）
+// --- ShortTouch 点击流程 swizzle 诊断 ---
+static IMP gOrigClickView = NULL;
+static void APHookClickView(id self, SEL _cmd, id view, BOOL useLynx) {
+    APLog(@"HOOK clickView: view=%@ useLynx=%d", NSStringFromClass([view class]), (int)useLynx);
+    if (gOrigClickView) ((void (*)(id, SEL, id, BOOL))gOrigClickView)(self, _cmd, view, useLynx);
+}
+static IMP gOrigBigCard = NULL;
+static void APHookBigCard(id self, SEL _cmd, id item, id area, id completion) {
+    APLog(@"HOOK handleBigCardItem: item=%@ area=%@", NSStringFromClass([item class]), NSStringFromClass([area class]));
+    if (gOrigBigCard) ((void (*)(id, SEL, id, id, id))gOrigBigCard)(self, _cmd, item, area, completion);
+}
+static IMP gOrigLynxTemp = NULL;
+static void APHookLynxTemp(id self, SEL _cmd, id item) {
+    APLog(@"HOOK handleLynxTempShortTouch: %@", NSStringFromClass([item class]));
+    if (gOrigLynxTemp) ((void (*)(id, SEL, id))gOrigLynxTemp)(self, _cmd, item);
+}
+static IMP gOrigShowArea = NULL;
+static void APHookShowArea(id self, SEL _cmd, id area, id roomId) {
+    APLog(@"HOOK showShortTouchArea: area=%@", NSStringFromClass([area class]));
+    if (gOrigShowArea) ((void (*)(id, SEL, id, id))gOrigShowArea)(self, _cmd, area, roomId);
+}
+static void APInstallShortTouchHooks(void) {
+    static BOOL done = NO;
+    if (done) return;
+    done = YES;
+    Class c = NSClassFromString(@"IESLiveConfigurableShortTouchFragment");
+    if (!c) { APLog(@"fudai-hook: fragment class missing"); return; }
+    Method m;
+    m = class_getInstanceMethod(c, NSSelectorFromString(@"clickView:useLynx:"));
+    if (m) gOrigClickView = method_setImplementation(m, (IMP)APHookClickView);
+    m = class_getInstanceMethod(c, NSSelectorFromString(@"handleBigCardItem:area:completion:"));
+    if (m) gOrigBigCard = method_setImplementation(m, (IMP)APHookBigCard);
+    m = class_getInstanceMethod(c, NSSelectorFromString(@"handleLynxTempShortTouch:"));
+    if (m) gOrigLynxTemp = method_setImplementation(m, (IMP)APHookLynxTemp);
+    m = class_getInstanceMethod(c, NSSelectorFromString(@"showShortTouchArea:roomId:"));
+    if (m) gOrigShowArea = method_setImplementation(m, (IMP)APHookShowArea);
+    APLog(@"fudai-hook: installed clickView=%d bigCard=%d lynxTemp=%d showArea=%d",
+          gOrigClickView != NULL, gOrigBigCard != NULL, gOrigLynxTemp != NULL, gOrigShowArea != NULL);
+}
+
 static BOOL APShortTouchClick(UIView *view) {
     Class stCls = NSClassFromString(@"IESLiveConfigurableShortTouchView");
     if (!stCls) return NO;
@@ -1381,6 +1421,7 @@ static void APFudaiTick(void) {
     UIView *entry = APFudaiFindEntry();
     APFudaiDumpRuntime();
     APFudaiDumpClassInfo();
+    APInstallShortTouchHooks();
     APFudaiDumpProtocols();
     APFudaiDiag(NO, entry != nil);
     APFudaiDumpTree();
@@ -1461,7 +1502,7 @@ __attribute__((constructor)) static void DYYYAPFixInit(void) {
     gLock = [[NSLock alloc] init];
 
     NSString *app = [[NSBundle mainBundle] bundleIdentifier];
-    APLog(@"==== DYYYAPFix v3.15 boot app=%@ ====", app);
+    APLog(@"==== DYYYAPFix v3.16 boot app=%@ ====", app);
     if (![app isEqualToString:@"com.ss.iphone.ugc.Aweme"]) return;
 
     APScanAll("ctor");
