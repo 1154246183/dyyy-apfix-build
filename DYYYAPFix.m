@@ -1,4 +1,4 @@
-// DYYYAPFix v3.18 — 抖音 41.4「自动播放下一条」修复
+// DYYYAPFix v3.19 — 抖音 41.4「自动播放下一条」修复
 //
 // v1.2 的经验：15 个开关全部 hook 成功，但一条 advance 都没有 —— 抖音用的是
 // 自研 TTVideoEngine + TTMetalView 渲染，不走 AVPlayerLayer，所以
@@ -1454,17 +1454,21 @@ static void APFudaiTick(void) {
     APFudaiDumpClassInfo();
     APInstallShortTouchHooks();
     {
-        Class lf = NSClassFromString(@"IESLiveLotteryFragment");
-        if (lf) {
-            Method m = class_getInstanceMethod(lf, NSSelectorFromString(@"componentMount"));
-            if (m) {
-                gOrigLotteryMount = method_setImplementation(m, (IMP)APHookLotteryMount);
-                APLog(@"fudai-hook: lottery componentMount hooked (orig=%d)", gOrigLotteryMount != NULL);
-            }
-            Method m2 = class_getInstanceMethod(lf, NSSelectorFromString(@"lotteryItemClick"));
-            if (m2) {
-                gOrigLotteryItemClick = method_setImplementation(m2, (IMP)APHookLotteryItemClick);
-                APLog(@"fudai-hook: lottery lotteryItemClick hooked (orig=%d)", gOrigLotteryItemClick != NULL);
+        static BOOL lotteryHooked = NO;
+        if (!lotteryHooked) {
+            lotteryHooked = YES;
+            Class lf = NSClassFromString(@"IESLiveLotteryFragment");
+            if (lf) {
+                Method m = class_getInstanceMethod(lf, NSSelectorFromString(@"componentMount"));
+                if (m) {
+                    gOrigLotteryMount = method_setImplementation(m, (IMP)APHookLotteryMount);
+                    APLog(@"fudai-hook: lottery componentMount hooked (orig=%d)", gOrigLotteryMount != NULL);
+                }
+                Method m2 = class_getInstanceMethod(lf, NSSelectorFromString(@"lotteryItemClick"));
+                if (m2) {
+                    gOrigLotteryItemClick = method_setImplementation(m2, (IMP)APHookLotteryItemClick);
+                    APLog(@"fudai-hook: lottery lotteryItemClick hooked (orig=%d)", gOrigLotteryItemClick != NULL);
+                }
             }
         }
     }
@@ -1548,7 +1552,7 @@ __attribute__((constructor)) static void DYYYAPFixInit(void) {
     gLock = [[NSLock alloc] init];
 
     NSString *app = [[NSBundle mainBundle] bundleIdentifier];
-    APLog(@"==== DYYYAPFix v3.18 boot app=%@ ====", app);
+    APLog(@"==== DYYYAPFix v3.19 boot app=%@ ====", app);
     if (![app isEqualToString:@"com.ss.iphone.ugc.Aweme"]) return;
 
     APScanAll("ctor");
