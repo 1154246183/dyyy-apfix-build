@@ -1,4 +1,4 @@
-// DYYYAPFix v3.39 — 抖音 41.4「自动播放下一条」修复
+// DYYYAPFix v3.40 — 抖音 41.4「自动播放下一条」修复
 //
 // v1.2 的经验：15 个开关全部 hook 成功，但一条 advance 都没有 —— 抖音用的是
 // 自研 TTVideoEngine + TTMetalView 渲染，不走 AVPlayerLayer，所以
@@ -28,6 +28,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <time.h>
+#include <dlfcn.h>
 #include <ctype.h>
 
 static NSString *gLogPath;
@@ -1015,6 +1016,20 @@ static BOOL APShortTouchClick(UIView *view) {
                 while (i < L) { unichar c = [desc characterAtIndex:i]; if (c < '0' || c > '9') break; i++; }
                 if (i - st >= 5) lotteryId = [desc substringWithRange:NSMakeRange(st, i - st)];
             }
+            NSString *drawStr = APDigitsAfter(desc, @"lottery_draw_time");
+            NSString *curStr = APDigitsAfter(desc, @"lottery_current_time");
+            if (drawStr && curStr) {
+                NSTimeInterval draw = [drawStr doubleValue], cur = [curStr doubleValue];
+                if (draw > cur) {
+                    if (!gFudaiDrawId || ![gFudaiDrawId isEqualToString:lotteryId ?: @""]) {
+                        gFudaiDrawId = lotteryId;
+                        gFudaiPreWarned = NO;
+                        gFudaiEndWarned = NO;
+                    }
+                    gFudaiDrawAt = CACurrentMediaTime() + (draw - cur);
+                    APLog(@"fudai: draw timer set remain=%.0fs lottery=%@", draw - cur, lotteryId ?: @"?");
+                }
+            }
         } @catch (NSException *e) {}
         @try {
             id frag2 = gLotteryFragment;
@@ -1311,6 +1326,87 @@ static void APFudaiDumpA11y(void) {
     NSString *path = [NSTemporaryDirectory() stringByAppendingPathComponent:@"DYYYAPFix-a11y.txt"];
     [out writeToFile:path atomically:YES encoding:NSUTF8StringEncoding error:nil];
     APLog(@"fudai-a11y dumped len=%ld", (long)out.length);
+}
+
+static NSTimeInterval gFudaiDrawAt = 0;   // CACurrentMediaTime 基准的到点时刻
+static BOOL gFudaiPreWarned = NO;
+static BOOL gFudaiEndWarned = NO;
+static NSString *gFudaiDrawId = nil;
+
+static NSString *APDigitsAfter(NSString *s, NSString *key) {
+    if (!s.length || !key.length) return nil;
+    NSRange r = [s rangeOfString:key];
+    if (r.location == NSNotFound) return nil;
+    NSUInteger i = r.location + r.length, L = s.length;
+    while (i < L) { unichar c = [s characterAtIndex:i]; if (c >= '0' && c <= '9') break; i++; }
+    NSUInteger st = i;
+    while (i < L) { unichar c = [s characterAtIndex:i]; if (c < '0' || c > '9') break; i++; }
+    if (i > st) return [s substringWithRange:NSMakeRange(st, i - st)];
+    return nil;
+}
+
+static void APBringAppToFront(void) {
+    static void *sbh = NULL;
+    if (!sbh) sbh = dlopen("/System/Library/PrivateFrameworks/SpringBoardServices.framework/SpringBoardServices", RTLD_NOW);
+    if (sbh) {
+        typedef int (*SBLaunch)(CFStringRef, Boolean);
+        SBLaunch f = (SBLaunch)dlsym(sbh, "SBSLaunchApplicationWithIdentifier");
+        if (f) {
+            int rc = f(CFSTR("com.ss.iphone.ugc.Aweme"), false);
+            APLog(@"fudai: SBSLaunch ret=%d", rc);
+            if (rc == 0) return;
+        }
+    }
+    Class wsCls = NSClassFromString(@"LSApplicationWorkspace");
+    if (wsCls) {
+        SEL dsel = NSSelectorFromString(@"defaultWorkspace");
+        id ws = [wsCls respondsToSelector:dsel] ? ((id (*)(id, SEL))objc_msgSend)(wsCls, dsel) : nil;
+        SEL osel = NSSelectorFromString(@"openApplicationWithBundleID:");
+        if (ws && [ws respondsToSelector:osel]) {
+            BOOL ok = ((BOOL (*)(id, SEL, id))objc_msgSend)(ws, osel, @"com.ss.iphone.ugc.Aweme");
+            APLog(@"fudai: LSWorkspace open ret=%d", ok);
+        } else {
+            APLog(@"fudai: no SBS/LSApplicationWorkspace available");
+        }
+    }
+}
+
+static void APFudaiTimerTick(void) {
+    if (gFudaiDrawAt <= 0) return;
+    NSTimeInterval left = gFudaiDrawAt - CACurrentMediaTime();
+    BOOL active = ([UIApplication sharedApplication].applicationState == UIApplicationStateActive);
+    if (!gFudaiPreWarned && left <= 5.0 && left > -2.0) {
+        gFudaiPreWarned = YES;
+        APLog(@"fudai: 5s before draw left=%.1f active=%d", left, active);
+        if (!active) APBringAppToFront();
+    }
+    if (!gFudaiEndWarned && left <= 0.0) {
+        gFudaiEndWarned = YES;
+        APLog(@"fudai: draw time reached left=%.1f active=%d", left, active);
+        if (!active) APBringAppToFront();
+    }
+}
+
+static BOOL APSendLotteryComment(NSString *content) {
+    id frag = gCommentFragment;
+    if (!frag || !content.length) return NO;
+    SEL sel = NSSelectorFromString(@"sendComment:enterSource:requestSource:trackParams:completion:");
+    if (![frag respondsToSelector:sel]) return NO;
+    NSMethodSignature *sig = [frag methodSignatureForSelector:sel];
+    if (!sig || sig.numberOfArguments < 7) return NO;
+    NSInvocation *inv = [NSInvocation invocationWithMethodSignature:sig];
+    inv.target = frag; inv.selector = sel;
+    id a2 = content; [inv setArgument:&a2 atIndex:2];
+    const char *t3 = [sig getArgumentTypeAtIndex:3];
+    if (t3 && t3[0] == '@') { id a3 = nil; [inv setArgument:&a3 atIndex:3]; } else { long long z = 0; [inv setArgument:&z atIndex:3]; }
+    const char *t4 = [sig getArgumentTypeAtIndex:4];
+    if (t4 && t4[0] == '@') { id a4 = @"super_lottery"; [inv setArgument:&a4 atIndex:4]; } else { long long z = 0; [inv setArgument:&z atIndex:4]; }
+    const char *t5 = [sig getArgumentTypeAtIndex:5];
+    if (t5 && t5[0] == '@') { id a5 = nil; [inv setArgument:&a5 atIndex:5]; }
+    const char *t6 = [sig getArgumentTypeAtIndex:6];
+    if (t6 && t6[0] == '@') { id a6 = nil; [inv setArgument:&a6 atIndex:6]; }
+    [inv invoke];
+    return YES;
 }
 
 static NSString *APFudaiFindConditionContent(void) {
@@ -1691,6 +1787,14 @@ static void APFudaiTick(void) {
         NSString *t = APFudaiText(join);
         NSString *cond = APFudaiFindConditionContent();
         APLog(@"fudai: join cond=%@", cond ?: @"?");
+        if (cond && gCommentFragment) {
+            static NSTimeInterval lastSend = 0;
+            if (CACurrentMediaTime() - lastSend > 15.0) {
+                lastSend = CACurrentMediaTime();
+                BOOL sent = APSendLotteryComment(cond);
+                APLog(@"fudai: native comment sent=%d", sent);
+            }
+        }
         BOOL ok = APTapView(join);
         APLog(@"fudai: tap join %@ text=%@ ok=%d",
               NSStringFromClass([join class]), t.length ? t : @"-", ok);
@@ -1830,7 +1934,7 @@ __attribute__((constructor)) static void DYYYAPFixInit(void) {
     gLock = [[NSLock alloc] init];
 
     NSString *app = [[NSBundle mainBundle] bundleIdentifier];
-    APLog(@"==== DYYYAPFix v3.39 boot app=%@ ====", app);
+    APLog(@"==== DYYYAPFix v3.40 boot app=%@ ====", app);
     if (![app isEqualToString:@"com.ss.iphone.ugc.Aweme"]) return;
 
     APScanAll("ctor");
@@ -1861,6 +1965,7 @@ __attribute__((constructor)) static void DYYYAPFixInit(void) {
                          APPoll();
                          APLiveTick();
                          APFudaiTick();
+                         APFudaiTimerTick();
                        }
                      });
                      dispatch_resume(gTimer);
