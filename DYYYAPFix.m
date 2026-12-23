@@ -1,4 +1,4 @@
-// DYYYAPFix v3.44 — 抖音 41.4「自动播放下一条」修复
+// DYYYAPFix v3.45 — 抖音 41.4「自动播放下一条」修复
 //
 // v1.2 的经验：15 个开关全部 hook 成功，但一条 advance 都没有 —— 抖音用的是
 // 自研 TTVideoEngine + TTMetalView 渲染，不走 AVPlayerLayer，所以
@@ -1477,6 +1477,30 @@ static BOOL APSendLotteryComment(NSString *content) {
     return YES;
 }
 
+static BOOL APFudaiFindTextContaining(NSString *needle) {
+    __block BOOL hit = NO;
+    for (UIWindow *win in APAllWindows()) {
+        if (hit) break;
+        APFudaiWalk(win, ^(UIView *v, BOOL *stop) {
+            if (hit) { *stop = YES; return; }
+            NSString *t = APFudaiText(v);
+            if (t.length && [t containsString:needle]) { hit = YES; *stop = YES; }
+        });
+    }
+    return hit;
+}
+
+static BOOL APFudaiConditionDone(void) {
+    return APFudaiFindTextContaining(@"已达成") || APFudaiFindTextContaining(@"参与成功") ||
+           APFudaiFindTextContaining(@"等待开奖");
+}
+
+static BOOL APFudaiMuted(void) {
+    return APFudaiFindTextContaining(@"已被禁言") || APFudaiFindTextContaining(@"禁言中");
+}
+
+static NSString *APFudaiLastCommentKey = nil;
+
 static NSString *APFudaiFindConditionContent(void) {
     __block NSString *res = nil;
     for (UIWindow *win in APAllWindows()) {
@@ -1855,8 +1879,18 @@ static void APFudaiTick(void) {
         NSString *t = APFudaiText(join);
         NSString *cond = APFudaiFindConditionContent();
         APLog(@"fudai: join cond=%@", cond ?: @"?");
-        // v3.44：关闭自动发评论 —— 之前每 15s 重发同一句被抖音判成刷屏禁言了
-        // 现在只保留点击尝试，不再调用 sendComment API。
+        // 每个福袋（lottery_id + 文案）只发一次评论，避免刷屏被判禁言
+        if (cond && gCommentFragment && !APFudaiConditionDone() && !APFudaiMuted()) {
+            NSString *key = [NSString stringWithFormat:@"%@|%@", gFudaiDrawId ?: @"", cond ?: @""];
+            if (![APFudaiLastCommentKey isEqualToString:key]) {
+                APFudaiLastCommentKey = key;
+                BOOL sent = APSendLotteryComment(cond);
+                APLog(@"fudai: one-shot comment sent=%d key=%@", sent, key);
+            }
+        } else if (APFudaiMuted()) {
+            static BOOL loggedMuted = NO;
+            if (!loggedMuted) { loggedMuted = YES; APLog(@"fudai: muted detected, skip comment"); }
+        }
         BOOL ok = APTapView(join);
         APLog(@"fudai: tap join %@ text=%@ ok=%d",
               NSStringFromClass([join class]), t.length ? t : @"-", ok);
@@ -2014,7 +2048,7 @@ __attribute__((constructor)) static void DYYYAPFixInit(void) {
     gLock = [[NSLock alloc] init];
 
     NSString *app = [[NSBundle mainBundle] bundleIdentifier];
-    APLog(@"==== DYYYAPFix v3.44 boot app=%@ ====", app);
+    APLog(@"==== DYYYAPFix v3.45 boot app=%@ ====", app);
     if (![app isEqualToString:@"com.ss.iphone.ugc.Aweme"]) return;
 
     APScanAll("ctor");
