@@ -1,4 +1,4 @@
-// DYYYAPFix v3.42 — 抖音 41.4「自动播放下一条」修复
+// DYYYAPFix v3.43 — 抖音 41.4「自动播放下一条」修复
 //
 // v1.2 的经验：15 个开关全部 hook 成功，但一条 advance 都没有 —— 抖音用的是
 // 自研 TTVideoEngine + TTMetalView 渲染，不走 AVPlayerLayer，所以
@@ -890,15 +890,24 @@ static void APHookSendCommentCtx(id self, SEL _cmd, id content, id ctx, id compl
     if (gOrigSendCommentCtx) ((void (*)(id, SEL, id, id, id))gOrigSendCommentCtx)(self, _cmd, content, ctx, completion);
 }
 
+static NSString *APDumpObjProps(id obj, NSUInteger maxLen);
+static const char *APBlockSig(id block) {
+    static const char *(*fn)(void *) = NULL;
+    if (!fn) fn = (const char *(*)(void *))dlsym(RTLD_DEFAULT, "_Block_signature");
+    if (!fn || !block) return "";
+    return fn((__bridge void *)block);
+}
 static IMP gOrigPSendCtx = NULL;
 static void APHookPSendCtx(id self, SEL _cmd, id ctx, id completion) {
-    APLog(@"HOOK p_sendCommentWithCtx ctx=%@", ctx ? NSStringFromClass([ctx class]) : @"nil");
+    APLog(@"HOOK p_sendCommentWithCtx ctx=%@ props=[%@]", ctx ? NSStringFromClass([ctx class]) : @"nil",
+          APDumpObjProps(ctx, 600));
     if (gOrigPSendCtx) ((void (*)(id, SEL, id, id))gOrigPSendCtx)(self, _cmd, ctx, completion);
 }
 
 static IMP gOrigStoreSend = NULL;
 static void APHookStoreSend(id self, SEL _cmd, id ctx, id completion) {
-    APLog(@"HOOK store sendComment ctx=%@", ctx ? NSStringFromClass([ctx class]) : @"nil");
+    APLog(@"HOOK store sendComment ctx=%@ props=[%@]", ctx ? NSStringFromClass([ctx class]) : @"nil",
+          APDumpObjProps(ctx, 600));
     if (gOrigStoreSend) ((void (*)(id, SEL, id, id))gOrigStoreSend)(self, _cmd, ctx, completion);
 }
 
@@ -922,11 +931,11 @@ static NSString *APDumpObjProps(id obj, NSUInteger maxLen) {
     return ms;
 }
 static void APHookApiSend(id self, SEL _cmd, id model, id cb, id di) {
-    APLog(@"HOOK api sendComment model=%@ cb=%@ di=%@ props=[%@]",
+    APLog(@"HOOK api sendComment model=%@ cb=%@ di=%@ props=[%@] cbsig=%s",
           model ? NSStringFromClass([model class]) : @"nil",
           cb ? NSStringFromClass([cb class]) : @"nil",
           di ? NSStringFromClass([di class]) : @"nil",
-          APDumpObjProps(model, 500));
+          APDumpObjProps(model, 500), APBlockSig(cb));
     if (gOrigApiSend) ((void (*)(id, SEL, id, id, id))gOrigApiSend)(self, _cmd, model, cb, di);
 }
 static __weak id gLotteryFragment = nil;
@@ -2011,7 +2020,7 @@ __attribute__((constructor)) static void DYYYAPFixInit(void) {
     gLock = [[NSLock alloc] init];
 
     NSString *app = [[NSBundle mainBundle] bundleIdentifier];
-    APLog(@"==== DYYYAPFix v3.42 boot app=%@ ====", app);
+    APLog(@"==== DYYYAPFix v3.43 boot app=%@ ====", app);
     if (![app isEqualToString:@"com.ss.iphone.ugc.Aweme"]) return;
 
     APScanAll("ctor");
