@@ -1,4 +1,4 @@
-// DYYYAPFix v3.27 — 抖音 41.4「自动播放下一条」修复
+// DYYYAPFix v3.28 — 抖音 41.4「自动播放下一条」修复
 //
 // v1.2 的经验：15 个开关全部 hook 成功，但一条 advance 都没有 —— 抖音用的是
 // 自研 TTVideoEngine + TTMetalView 渲染，不走 AVPlayerLayer，所以
@@ -1044,6 +1044,7 @@ static BOOL APTableSelectView(UIView *view) {
 
 static BOOL APTapView(UIView *view) {
     if (!view) return NO;
+    if (APShortTouchClick(view)) return YES;
     UIView *cur = view;
     for (int i = 0; i < 6 && cur; i++) {
         if ([cur isKindOfClass:[UIControl class]] && cur.isUserInteractionEnabled) {
@@ -1058,7 +1059,6 @@ static BOOL APTapView(UIView *view) {
             return YES;
         }
     }
-    if (APShortTouchClick(view)) return YES;
     if (APTableSelectView(view)) return YES;
     UIWindow *win = view.window ?: APKeyWindow();
     CGPoint wp = CGPointZero;
@@ -1268,7 +1268,14 @@ static UIView *APFudaiFindEntry(void) {
             if (!APMatchAny(t, textKeys)) return;
             CGRect f = [v convertRect:v.bounds toView:nil];
             if (f.size.width < 8 || f.size.height < 8) return;
-            if (CGRectGetMidY(f) < win.bounds.size.height * 0.5) { found = v; *stop = YES; }
+            if (CGRectGetMidY(f) < win.bounds.size.height * 0.5) {
+                UIView *st = nil;
+                for (UIView *a = v; a; a = a.superview) {
+                    NSString *an = NSStringFromClass([a class]);
+                    if ([an containsString:@"ConfigurableShortTouchView"]) { st = a; break; }
+                }
+                found = st ?: v; *stop = YES;
+            }
         });
         if (found) break;
     }
@@ -1649,7 +1656,7 @@ __attribute__((constructor)) static void DYYYAPFixInit(void) {
     gLock = [[NSLock alloc] init];
 
     NSString *app = [[NSBundle mainBundle] bundleIdentifier];
-    APLog(@"==== DYYYAPFix v3.27 boot app=%@ ====", app);
+    APLog(@"==== DYYYAPFix v3.28 boot app=%@ ====", app);
     if (![app isEqualToString:@"com.ss.iphone.ugc.Aweme"]) return;
 
     APScanAll("ctor");
