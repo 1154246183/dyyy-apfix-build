@@ -1,0 +1,11 @@
+Package: com.dyyy.apfix
+Name: DYYYAPFix
+Version: 1.0
+Description: 抖音 41.4 自动播放下一条修复
+Homepage: https://github.com/huami1314/DYYY
+Section: Tweaks
+Depends: firmware (>= 14.0), mobilesubstrate
+Priority: optional
+Maintainer: dyyy
+Author: dyyy
+Architecture: iphoneos-arm
