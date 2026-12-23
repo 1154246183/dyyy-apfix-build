@@ -1,4 +1,4 @@
-// DYYYAPFix v3.41 — 抖音 41.4「自动播放下一条」修复
+// DYYYAPFix v3.42 — 抖音 41.4「自动播放下一条」修复
 //
 // v1.2 的经验：15 个开关全部 hook 成功，但一条 advance 都没有 —— 抖音用的是
 // 自研 TTVideoEngine + TTMetalView 渲染，不走 AVPlayerLayer，所以
@@ -903,8 +903,30 @@ static void APHookStoreSend(id self, SEL _cmd, id ctx, id completion) {
 }
 
 static IMP gOrigApiSend = NULL;
+static NSString *APDumpObjProps(id obj, NSUInteger maxLen) {
+    if (!obj) return @"nil";
+    NSMutableString *ms = [NSMutableString string];
+    unsigned int n = 0;
+    objc_property_t *props = class_copyPropertyList([obj class], &n);
+    for (unsigned int i = 0; i < n && i < 20; i++) {
+        const char *nm = property_getName(props[i]);
+        if (!nm) continue;
+        NSString *k = [NSString stringWithUTF8String:nm];
+        @try {
+            id v = [obj valueForKey:k];
+            [ms appendFormat:@"%@=%@;", k, v ? [v description] : @"nil"];
+        } @catch (NSException *e) {}
+    }
+    if (props) free(props);
+    if (ms.length > maxLen) return [ms substringToIndex:maxLen];
+    return ms;
+}
 static void APHookApiSend(id self, SEL _cmd, id model, id cb, id di) {
-    APLog(@"HOOK api sendComment model=%@", model ? NSStringFromClass([model class]) : @"nil");
+    APLog(@"HOOK api sendComment model=%@ cb=%@ di=%@ props=[%@]",
+          model ? NSStringFromClass([model class]) : @"nil",
+          cb ? NSStringFromClass([cb class]) : @"nil",
+          di ? NSStringFromClass([di class]) : @"nil",
+          APDumpObjProps(model, 500));
     if (gOrigApiSend) ((void (*)(id, SEL, id, id, id))gOrigApiSend)(self, _cmd, model, cb, di);
 }
 static __weak id gLotteryFragment = nil;
@@ -1873,7 +1895,10 @@ static void APFudaiTick(void) {
                 Class capi = NSClassFromString(@"HTSLiveCommentApi");
                 if (capi) {
                     Method capm = class_getInstanceMethod(capi, NSSelectorFromString(@"sendCommentWithRequestModel:callBack:diContext:"));
-                    if (capm) gOrigApiSend = method_setImplementation(capm, (IMP)APHookApiSend);
+                    if (capm) {
+                        APLog(@"fudai-hook: api sendComment enc=%s", method_getTypeEncoding(capm));
+                        gOrigApiSend = method_setImplementation(capm, (IMP)APHookApiSend);
+                    }
                 }
             }
             Class lf = NSClassFromString(@"IESLiveLotteryFragment");
@@ -1986,7 +2011,7 @@ __attribute__((constructor)) static void DYYYAPFixInit(void) {
     gLock = [[NSLock alloc] init];
 
     NSString *app = [[NSBundle mainBundle] bundleIdentifier];
-    APLog(@"==== DYYYAPFix v3.41 boot app=%@ ====", app);
+    APLog(@"==== DYYYAPFix v3.42 boot app=%@ ====", app);
     if (![app isEqualToString:@"com.ss.iphone.ugc.Aweme"]) return;
 
     APScanAll("ctor");
