@@ -1,4 +1,4 @@
-// DYYYAPFix v3.40 — 抖音 41.4「自动播放下一条」修复
+// DYYYAPFix v3.41 — 抖音 41.4「自动播放下一条」修复
 //
 // v1.2 的经验：15 个开关全部 hook 成功，但一条 advance 都没有 —— 抖音用的是
 // 自研 TTVideoEngine + TTMetalView 渲染，不走 AVPlayerLayer，所以
@@ -876,6 +876,36 @@ static void APHookCommentMount(id self, SEL _cmd) {
     gCommentFragment = self;
     APLog(@"HOOK comment componentMount: %@", NSStringFromClass([self class]));
     if (gOrigCommentMount) ((void (*)(id, SEL))gOrigCommentMount)(self, _cmd);
+}
+
+static IMP gOrigSendCommentE = NULL;
+static void APHookSendCommentE(id self, SEL _cmd, id content, long long enterSource, id requestSource, id trackParams, id completion) {
+    APLog(@"HOOK sendCommentE content=%@ enterSource=%lld requestSource=%@ trackParams=%@", content, enterSource, requestSource, trackParams);
+    if (gOrigSendCommentE) ((void (*)(id, SEL, id, long long, id, id, id))gOrigSendCommentE)(self, _cmd, content, enterSource, requestSource, trackParams, completion);
+}
+
+static IMP gOrigSendCommentCtx = NULL;
+static void APHookSendCommentCtx(id self, SEL _cmd, id content, id ctx, id completion) {
+    APLog(@"HOOK sendCommentCtx content=%@ ctx=%@", content, ctx ? NSStringFromClass([ctx class]) : @"nil");
+    if (gOrigSendCommentCtx) ((void (*)(id, SEL, id, id, id))gOrigSendCommentCtx)(self, _cmd, content, ctx, completion);
+}
+
+static IMP gOrigPSendCtx = NULL;
+static void APHookPSendCtx(id self, SEL _cmd, id ctx, id completion) {
+    APLog(@"HOOK p_sendCommentWithCtx ctx=%@", ctx ? NSStringFromClass([ctx class]) : @"nil");
+    if (gOrigPSendCtx) ((void (*)(id, SEL, id, id))gOrigPSendCtx)(self, _cmd, ctx, completion);
+}
+
+static IMP gOrigStoreSend = NULL;
+static void APHookStoreSend(id self, SEL _cmd, id ctx, id completion) {
+    APLog(@"HOOK store sendComment ctx=%@", ctx ? NSStringFromClass([ctx class]) : @"nil");
+    if (gOrigStoreSend) ((void (*)(id, SEL, id, id))gOrigStoreSend)(self, _cmd, ctx, completion);
+}
+
+static IMP gOrigApiSend = NULL;
+static void APHookApiSend(id self, SEL _cmd, id model, id cb, id di) {
+    APLog(@"HOOK api sendComment model=%@", model ? NSStringFromClass([model class]) : @"nil");
+    if (gOrigApiSend) ((void (*)(id, SEL, id, id, id))gOrigApiSend)(self, _cmd, model, cb, di);
 }
 static __weak id gLotteryFragment = nil;
 static IMP gOrigLotteryMount = NULL;
@@ -1824,11 +1854,26 @@ static void APFudaiTick(void) {
                     APLog(@"fudai-hook: comment componentMount hooked (orig=%d)", gOrigCommentMount != NULL);
                 }
                 Method cs = class_getInstanceMethod(cf, NSSelectorFromString(@"sendComment:enterSource:requestSource:trackParams:completion:"));
-                if (cs) APLog(@"fudai-hook: sendComment enc=%s", method_getTypeEncoding(cs));
+                if (cs) {
+                    APLog(@"fudai-hook: sendComment enc=%s", method_getTypeEncoding(cs));
+                    gOrigSendCommentE = method_setImplementation(cs, (IMP)APHookSendCommentE);
+                }
+                Method csc = class_getInstanceMethod(cf, NSSelectorFromString(@"sendComment:commentContext:completion:"));
+                if (csc) gOrigSendCommentCtx = method_setImplementation(csc, (IMP)APHookSendCommentCtx);
+                Method psc = class_getInstanceMethod(cf, NSSelectorFromString(@"p_sendCommentWithCommentContext:completion:"));
+                if (psc) gOrigPSendCtx = method_setImplementation(psc, (IMP)APHookPSendCtx);
                 Class cst = NSClassFromString(@"HTSLiveCommentStore");
                 if (cst) {
                     Method csm = class_getInstanceMethod(cst, NSSelectorFromString(@"sendCommentWithCommentContext:completion:"));
-                    if (csm) APLog(@"fudai-hook: store sendComment enc=%s", method_getTypeEncoding(csm));
+                    if (csm) {
+                        APLog(@"fudai-hook: store sendComment enc=%s", method_getTypeEncoding(csm));
+                        gOrigStoreSend = method_setImplementation(csm, (IMP)APHookStoreSend);
+                    }
+                }
+                Class capi = NSClassFromString(@"HTSLiveCommentApi");
+                if (capi) {
+                    Method capm = class_getInstanceMethod(capi, NSSelectorFromString(@"sendCommentWithRequestModel:callBack:diContext:"));
+                    if (capm) gOrigApiSend = method_setImplementation(capm, (IMP)APHookApiSend);
                 }
             }
             Class lf = NSClassFromString(@"IESLiveLotteryFragment");
@@ -1941,7 +1986,7 @@ __attribute__((constructor)) static void DYYYAPFixInit(void) {
     gLock = [[NSLock alloc] init];
 
     NSString *app = [[NSBundle mainBundle] bundleIdentifier];
-    APLog(@"==== DYYYAPFix v3.40 boot app=%@ ====", app);
+    APLog(@"==== DYYYAPFix v3.41 boot app=%@ ====", app);
     if (![app isEqualToString:@"com.ss.iphone.ugc.Aweme"]) return;
 
     APScanAll("ctor");
