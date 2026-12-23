@@ -1,4 +1,4 @@
-// DYYYAPFix v3.46 — 抖音 41.4「自动播放下一条」修复
+// DYYYAPFix v3.47 — 抖音 41.4「自动播放下一条」修复
 //
 // v1.2 的经验：15 个开关全部 hook 成功，但一条 advance 都没有 —— 抖音用的是
 // 自研 TTVideoEngine + TTMetalView 渲染，不走 AVPlayerLayer，所以
@@ -1820,7 +1820,7 @@ static void APFudaiDumpClassInfo(void) {
         if ([name isEqualToString:@"IESLiveCommunityBaseJSBridgeHandler"] ||
             [name isEqualToString:@"IESLiveAnnieJSBridgeHandler"]) {
             Method *ms2 = class_copyMethodList(c, &n);
-            for (unsigned int i = 0; i < n && i < 120; i++) {
+            for (unsigned int i = 0; i < n; i++) {
                 const char *selName = sel_getName(method_getName(ms2[i]));
                 if (selName && strstr(selName, "omment")) {
                     APLog(@"fudai-enc: %@ %s => %s", name, selName, method_getTypeEncoding(ms2[i]));
@@ -1884,6 +1884,9 @@ static void APFudaiTick(void) {
     NSTimeInterval scanNow = CACurrentMediaTime();
     if (scanNow - lastScan < 1.0) return;
     lastScan = scanNow;
+
+    // 一次性诊断：无论福袋面板是否已打开都要拿到类信息/桥方法
+    APFudaiDumpClassInfo();
 
     UIView *join = APFudaiFindJoin();
     if (join) {
@@ -2062,7 +2065,7 @@ __attribute__((constructor)) static void DYYYAPFixInit(void) {
     gLock = [[NSLock alloc] init];
 
     NSString *app = [[NSBundle mainBundle] bundleIdentifier];
-    APLog(@"==== DYYYAPFix v3.46 boot app=%@ ====", app);
+    APLog(@"==== DYYYAPFix v3.47 boot app=%@ ====", app);
     if (![app isEqualToString:@"com.ss.iphone.ugc.Aweme"]) return;
 
     APScanAll("ctor");
