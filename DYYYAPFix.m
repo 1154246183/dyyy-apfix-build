@@ -1,0 +1,1507 @@
+// DYYYAPFix v3.14 — 抖音 41.4「自动播放下一条」修复
+//
+// v1.2 的经验：15 个开关全部 hook 成功，但一条 advance 都没有 —— 抖音用的是
+// 自研 TTVideoEngine + TTMetalView 渲染，不走 AVPlayerLayer，所以
+// AVPlayerItemDidPlayToEndTimeNotification 永远不触发，动作层完全没工作。
+//
+// v1.3 改成三条互补的「播完」检测 + 统一的翻页执行：
+//   1) 通知嗅探：swizzle NSNotificationCenter 的 post 方法，凡通知名含
+//      Finish/PlayEnd/DidPlayFinish/AutoPlay 的，都当作播完信号
+//      （抖音内部有 kAWEVideoDidPlayFinishForIPhoneAutoPlayNotification）。
+//   2) 播放器时间轮询：运行时找出带 currentPlaybackTime + duration 的播放器
+//      控制器，0.5s 轮一次，进度贴尾且停滞 1s 即判定播完。完全不依赖类名。
+//   3) 状态掉线兜底：以上都拿不到时，NV —— 不猜，只记日志。
+//
+// 判定播完后 1.2s 复查：如果信息流 contentOffset 没变（抖音自己没翻页，
+// 或者它在循环重播同一条），就由本插件把 tableView 上翻一屏。
+//
+// 日志：<抖音沙盒>/tmp/DYYYAPFix.log
+// 关闭自动翻页：defaults write com.ss.iphone.ugc.Aweme DYYYAPFixDisableSwipe -bool YES
+
+#import <Foundation/Foundation.h>
+#import <objc/runtime.h>
+#import <objc/message.h>
+#import <UIKit/UIKit.h>
+#import <AVFoundation/AVFoundation.h>
+#import <QuartzCore/QuartzCore.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <string.h>
+#include <time.h>
+#include <ctype.h>
+
+static NSString *gLogPath;
+static NSString *gDumpPath;
+static NSMutableDictionary<NSString *, NSValue *> *gOrigIMPs;
+static NSMutableSet<NSString *> *gHooked;
+static NSMutableSet<NSString *> *gSeenNotifs;
+static NSMutableArray<NSString *> *gNotifOrder;
+static NSLock *gLock;
+static NSInteger gHits = 0;
+static NSInteger gScanRound = 0;
+static NSInteger gSwipeCount = 0;
+static NSTimeInterval gLastSwipe = 0;
+static NSTimeInterval gLastFinishAt = 0;
+static CGFloat gOffsetAtFinish = -1;
+static Class gPlayerClass = Nil;
+static dispatch_source_t gTimer = NULL;   // 必须全局持有，否则可能被释放
+static NSInteger gTickCount = 0;
+
+static void APWrite(NSString *path, NSString *line) {
+    FILE *f = fopen(path.UTF8String, "a");
+    if (!f) return;
+    fputs(line.UTF8String, f);
+    fclose(f);
+}
+
+static void APLog(NSString *fmt, ...) {
+    va_list ap;
+    va_start(ap, fmt);
+    NSString *s = [[NSString alloc] initWithFormat:fmt arguments:ap];
+    va_end(ap);
+    time_t t = time(NULL);
+    struct tm tmv;
+    localtime_r(&t, &tmv);
+    char tb[32];
+    strftime(tb, sizeof(tb), "%m-%d %H:%M:%S", &tmv);
+    APWrite(gLogPath, [NSString stringWithFormat:@"[%s] %@\n", tb, s]);
+}
+
+static BOOL APHasCI(const char *hay, const char *needle) {
+    if (!hay || !needle) return NO;
+    size_t hl = strlen(hay), nl = strlen(needle);
+    if (nl == 0 || nl > hl) return NO;
+    for (size_t i = 0; i + nl <= hl; i++) {
+        size_t j = 0;
+        while (j < nl && tolower((unsigned char)hay[i + j]) == tolower((unsigned char)needle[j])) j++;
+        if (j == nl) return YES;
+    }
+    return NO;
+}
+
+#pragma mark - 开关清单（保留 v1.2 已验证命中的部分）
+
+static const char *kYes0[] = {
+    "getFeedIphoneAutoPlayState", "isFeedIPhoneAutoPlayEnabled", "isAutoPlayOpen",
+    "isAutoPlayEnabled", "autoPlayEnable", "enableAutoPlay",
+    "isAutoPlaySupportedOnCurrentDevice", "isFeedIPhoneAutoPlayPictureInPictureEnabled",
+    "isAutoPlayPictureInPictureEnabled", "hasIphoneAutoPlaySwitch",
+    "enableUserProfilePostAutoPlay", "enableAutoPlayNextVideo", "enableAutoPlayNextInnerPage",
+    "shouldAutoplayFirstVideo", "canAutoPlayNext", "canAutoPlayToNext",
+    "shouldAutoPlay", "shouldAutoPlayNext", "autoPlayOn", "isAutoPlayOn",
+    "isSupportAutoPlay", "needAutoPlay", "autoPlayNextEnabled", "isAutoPlayNextEnabled",
+    "isAutoPlaySceneManaged", NULL,
+};
+
+static const char *kYes1[] = {
+    "canAutoPlayNextAweme:", "isAutoPlaySceneEnabled:",
+    "shouldEnableFeedIPhoneAutoPlayWithReferString:",
+    "shouldAutoPlayWithModel:", "canAutoPlayWithModel:", NULL,
+};
+
+static const char *kNo0[] = {
+    "isAutoplayDisabled", "isAutoPlayDisabled", "autoPlayDisabled",
+    "isAutoPlayForbidden", "isUserDisabledAutoPlay", NULL,
+};
+
+static const char *kForceSet[] = {
+    "setFeedIphoneAutoPlayState:", "setIsAutoPlay:", "setAutoPlay:",
+    "setAutoPlayState:", "setAutoPlayEnable:", "setFeedIPhoneAutoPlayEnabled:", NULL,
+};
+
+static const char *kHostClasses[] = {
+    "AWEFeedModuleService", "AWEAwemeDetailTableViewController",
+    "AWEAwemeDetailContainerPlayControlConfig", "AWEFeedAutoPlaySwitchProvider",
+    "AWEFeedAutoPlayService", "AWEFeedAutoPlayManagerFactory",
+    "AWEFeedIPhoneAutoPlayManager", "AWEFeedKMPAutoPlayManager",
+    "AWEDCFeedAutoPlayManager", "AWECommonFeedAutoPlayManager", NULL,
+};
+
+static BOOL APContains(const char **list, const char *v) {
+    if (!v) return NO;
+    for (int i = 0; list[i]; i++) if (strcmp(list[i], v) == 0) return YES;
+    return NO;
+}
+
+static BOOL APInterestingClass(const char *cn) {
+    if (!cn) return NO;
+    if (APHasCI(cn, "AutoPlay")) return YES;
+    if (APContains(kHostClasses, cn)) return YES;
+    return NO;
+}
+
+#pragma mark - 开关替换
+
+static BOOL impYES(id s, SEL c) { return YES; }
+static BOOL impYES1(id s, SEL c, id a) { return YES; }
+static BOOL impYES1i(id s, SEL c, NSInteger a) { return YES; }
+static BOOL impNO(id s, SEL c) { return NO; }
+
+static void impForceSet(id self, SEL _cmd, BOOL v) {
+    NSValue *ov;
+    NSString *key = [NSString stringWithFormat:@"%s|%s", object_getClassName(self), sel_getName(_cmd)];
+    @synchronized(gLock) { ov = gOrigIMPs[key]; }
+    if (ov) {
+        void (*fn)(id, SEL, BOOL) = (void (*)(id, SEL, BOOL))[ov pointerValue];
+        if (fn) fn(self, _cmd, YES);
+    }
+}
+
+static void APHookMethod(Class cls, Method m, const char *sname, int kind) {
+    NSString *key = [NSString stringWithFormat:@"%s|%s", class_getName(cls), sname];
+    @synchronized(gLock) {
+        if ([gHooked containsObject:key]) return;
+        [gHooked addObject:key];
+    }
+    char ret[16] = {0};
+    method_getReturnType(m, ret, sizeof(ret));
+    int argc = method_getNumberOfArguments(m);
+    if (!(ret[0] == 'B' || ret[0] == 'c')) return;
+    IMP old = method_getImplementation(m);
+    if (old == (IMP)impYES || old == (IMP)impYES1 || old == (IMP)impYES1i || old == (IMP)impNO) return;
+    @synchronized(gLock) { gOrigIMPs[key] = [NSValue valueWithPointer:old]; }
+
+    IMP repl = NULL;
+    switch (kind) {
+        case 0: repl = (IMP)impYES; break;
+        case 1: {
+            char at[8] = {0};
+            if (argc >= 3) method_getArgumentType(m, 2, at, sizeof(at));
+            BOOL intArg = (at[0]=='q'||at[0]=='Q'||at[0]=='i'||at[0]=='I'||at[0]=='l'||at[0]=='L'||at[0]=='B'||at[0]=='c');
+            repl = intArg ? (IMP)impYES1i : (IMP)impYES1;
+            break;
+        }
+        case 2: repl = (IMP)impNO; break;
+        case 3: repl = (IMP)impForceSet; break;
+        default: return;
+    }
+    method_setImplementation(m, repl);
+    gHits++;
+}
+
+static void APScanClass(Class cls) {
+    const char *cn = class_getName(cls);
+    if (!APInterestingClass(cn)) return;
+    unsigned int n = 0;
+    Method *ms = class_copyMethodList(cls, &n);
+    if (!ms) return;
+    for (unsigned int i = 0; i < n; i++) {
+        const char *sn = sel_getName(method_getName(ms[i]));
+        if (!sn) continue;
+        if (APContains(kYes0, sn)) APHookMethod(cls, ms[i], sn, 0);
+        else if (APContains(kYes1, sn)) APHookMethod(cls, ms[i], sn, 1);
+        else if (APContains(kNo0, sn)) APHookMethod(cls, ms[i], sn, 2);
+        else if (APContains(kForceSet, sn)) APHookMethod(cls, ms[i], sn, 3);
+    }
+    free(ms);
+}
+
+#pragma mark - 播放器定位（用于时间轮询）
+
+// 找带 currentPlaybackTime + duration 的类
+static void APFindPlayerClass(Class cls) {
+    if (gPlayerClass) return;
+    const char *cn = class_getName(cls);
+    if (!cn) return;
+    if (!(APHasCI(cn, "Player") || APHasCI(cn, "Video"))) return;
+    Method cpt = class_getInstanceMethod(cls, NSSelectorFromString(@"currentPlaybackTime"));
+    Method dur = class_getInstanceMethod(cls, NSSelectorFromString(@"duration"));
+    if (!cpt || !dur) return;
+    char r1[8] = {0}, r2[8] = {0};
+    method_getReturnType(cpt, r1, sizeof(r1));
+    method_getReturnType(dur, r2, sizeof(r2));
+    if (r1[0] != 'd' || r2[0] != 'd') return;
+    if (method_getNumberOfArguments(cpt) != 2) return;
+    if (method_getNumberOfArguments(dur) != 2) return;
+    gPlayerClass = cls;
+    APLog(@"player class found: %s", cn);
+    APWrite(gDumpPath, [NSString stringWithFormat:@"[player] %s\n", cn]);
+}
+
+static void APScanAll(const char *tag) {
+    gScanRound++;
+    int count = objc_getClassList(NULL, 0);
+    if (count <= 0) return;
+    Class *classes = (Class *)malloc(sizeof(Class) * count);
+    if (!classes) return;
+    count = objc_getClassList(classes, count);
+    NSInteger before = gHits;
+    BOOL probePlayer = (gScanRound > 1);   // ctor 那轮只做安全的 method-list 扫描
+    for (int i = 0; i < count; i++) {
+        @autoreleasepool {
+            APScanClass(classes[i]);
+            if (probePlayer) APFindPlayerClass(classes[i]);
+        }
+    }
+    free(classes);
+    APLog(@"scan#%ld(%s) classes=%d new=%ld total=%ld player=%s",
+          (long)gScanRound, tag ? tag : "-", count, (long)(gHits - before), (long)gHits,
+          gPlayerClass ? class_getName(gPlayerClass) : "-");
+}
+
+#pragma mark - 视图树工具
+
+static UIViewController *APTopVC(void) {
+    UIWindow *win = nil;
+    for (UIWindow *w in [UIApplication sharedApplication].windows) {
+        if (w.isKeyWindow) { win = w; break; }
+    }
+    if (!win) win = [UIApplication sharedApplication].windows.firstObject;
+    UIViewController *vc = win.rootViewController;
+    while (vc.presentedViewController) vc = vc.presentedViewController;
+    if ([vc isKindOfClass:[UINavigationController class]]) vc = ((UINavigationController *)vc).topViewController;
+    if ([vc isKindOfClass:[UITabBarController class]]) vc = ((UITabBarController *)vc).selectedViewController;
+    while (vc.presentedViewController) vc = vc.presentedViewController;
+    return vc;
+}
+
+static id APFindPlayerInstance(void);   // 前向声明：APPauseCurrentPlayer 用到
+
+static void APWalkVC(UIViewController *vc, void (^blk)(UIViewController *)) {
+    if (!vc) return;
+    blk(vc);
+    for (UIViewController *c in vc.childViewControllers) APWalkVC(c, blk);
+    if ([vc isKindOfClass:[UINavigationController class]])
+        APWalkVC(((UINavigationController *)vc).topViewController, blk);
+    if ([vc isKindOfClass:[UITabBarController class]])
+        APWalkVC(((UITabBarController *)vc).selectedViewController, blk);
+    if (vc.presentedViewController) APWalkVC(vc.presentedViewController, blk);
+}
+
+static UIScrollView *APFindFeedScrollView(void) {
+    UIViewController *top = APTopVC();
+    UIView *root = top.view ?: [UIApplication sharedApplication].windows.firstObject;
+    if (!root) return nil;
+    UIScrollView *feed = nil, *big = nil;
+    CGFloat bigArea = 0;
+    NSMutableArray<UIView *> *stack = [NSMutableArray arrayWithObject:root];
+    while (stack.count) {
+        UIView *v = stack.lastObject;
+        [stack removeLastObject];
+        if ([v isKindOfClass:[UIScrollView class]]) {
+            UIScrollView *sv = (UIScrollView *)v;
+            NSString *cn = NSStringFromClass([sv class]);
+            if (!feed && ([cn containsString:@"FeedTableView"] || [cn containsString:@"FeedCollectionView"])) feed = sv;
+            CGRect f = [sv convertRect:sv.bounds toView:nil];
+            CGFloat area = f.size.width * f.size.height;
+            if (sv.contentSize.height > sv.bounds.size.height * 1.5 && area > bigArea) { bigArea = area; big = sv; }
+        }
+        for (UIView *s in v.subviews) [stack addObject:s];
+    }
+    return feed ?: big;
+}
+
+#pragma mark - 翻页
+
+static void APAdvance(NSString *why) {
+    if ([[NSUserDefaults standardUserDefaults] boolForKey:@"DYYYAPFixDisableSwipe"]) return;
+    // 节流只防同一瞬间的重复通知（抖音一条视频会连发 2~3 个播完通知），
+    // 不能太长，否则 0.9s 后的 retry 会被自己挡掉。
+    if (gSwipeCount > 0 && CACurrentMediaTime() - gLastSwipe < 0.5) {
+        APLog(@"advance(%@): too soon after #%ld", why, (long)gSwipeCount);
+        return;
+    }
+    UIScrollView *sv = APFindFeedScrollView();
+    if (!sv) { APLog(@"advance(%@): no feed scroll view", why); return; }
+    if (sv.isDragging || sv.isDecelerating) { APLog(@"advance(%@): user interacting", why); return; }
+
+    CGFloat h = sv.bounds.size.height;
+    if (h < 100) { APLog(@"advance(%@): bad height %.1f", why, h); return; }
+    CGFloat maxY = MAX(0, sv.contentSize.height - h);
+    CGFloat target = sv.contentOffset.y + h;
+    if (target > maxY + 2) { APLog(@"advance(%@): bottom reached", why); return; }
+
+    gSwipeCount++;
+    gLastSwipe = CACurrentMediaTime();
+    APLog(@"advance(%@) #%ld %@ y %.1f -> %.1f (max %.1f)",
+          why, (long)gSwipeCount, NSStringFromClass([sv class]), sv.contentOffset.y, target, maxY);
+    [sv setContentOffset:CGPointMake(sv.contentOffset.x, target) animated:YES];
+
+    UIScrollView *weakSV = sv;
+    CGFloat expect = target;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.9 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+                     APLog(@"advance: settle y=%.1f (expect %.1f) -> %@",
+                           weakSV.contentOffset.y, expect,
+                           fabs(weakSV.contentOffset.y - expect) < 8 ? @"OK" : @"MOVED_BY_HOST");
+                   });
+}
+
+// 播完信号统一入口
+// v1.5 关键改动：不再等 1.2s 再翻页。日志证明抖音自己的播完通知一到，
+// 播放器立刻从头循环重播，等 1.2s 就会看到「重播 1 秒」。
+// 现在收到通知后：先暂停播放器（挡住重播），再立刻翻页。
+static void APPauseCurrentPlayer(void) {
+    // 1) 沿视图树找 AVPlayerLayer
+    NSMutableArray<UIView *> *stack = [NSMutableArray array];
+    UIView *root = APTopVC().view ?: [UIApplication sharedApplication].windows.firstObject;
+    if (root) [stack addObject:root];
+    while (stack.count) {
+        UIView *v = stack.lastObject;
+        [stack removeLastObject];
+        if ([v.layer isKindOfClass:[AVPlayerLayer class]]) {
+            AVPlayer *p = ((AVPlayerLayer *)v.layer).player;
+            if (p && p.rate > 0.01) [p pause];
+        }
+        for (UIView *s in v.subviews) [stack addObject:s];
+    }
+    // 2) 抖音自研播放器：找 pause 系列方法
+    id player = APFindPlayerInstance();
+    if (player) {
+        for (NSString *sel in @[@"pause", @"stop", @"pausePlay"]) {
+            SEL s = NSSelectorFromString(sel);
+            if ([player respondsToSelector:s]) {
+                IMP imp = [player methodForSelector:s];
+                if (imp) ((void (*)(id, SEL))imp)(player, s);
+                APLog(@"pause: %@ -%@", NSStringFromClass([player class]), sel);
+                break;
+            }
+        }
+    }
+}
+
+static void APOnFinish(NSString *source) {
+    if ([UIApplication sharedApplication].applicationState != UIApplicationStateActive) return;
+    NSTimeInterval now = CACurrentMediaTime();
+    if (now - gLastFinishAt < 0.6) return;   // 去重（同一条视频可能连发多个通知）
+    gLastFinishAt = now;
+
+    UIScrollView *sv = APFindFeedScrollView();
+    gOffsetAtFinish = sv ? sv.contentOffset.y : -1;
+    APLog(@"finish(%@) offset=%.1f", source, gOffsetAtFinish);
+
+    // 立刻暂停，挡住抖音的循环重播；然后同步翻页
+    APPauseCurrentPlayer();
+    APAdvance(@"finish");
+
+    // 0.9s 后复查：如果抖音自己又翻了（说明它其实也接管了），不重复翻；
+    // 如果这一页没动（翻页被宿主回弹），补一次。
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.9 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+                     UIScrollView *cur = APFindFeedScrollView();
+                     CGFloat y = cur ? cur.contentOffset.y : -1;
+                     if (gOffsetAtFinish >= 0 && fabs(y - gOffsetAtFinish) < 8) {
+                         APLog(@"finish: page did not move (%.1f), retry", y);
+                         APAdvance(@"finish-retry");
+                     } else {
+                         APLog(@"finish: moved to %.1f, ok", y);
+                     }
+                   });
+}
+
+#pragma mark - 通知嗅探（关键：捞抖音自己的播完通知）
+
+static void (*gOrigPost1)(id, SEL, NSNotification *);
+static void (*gOrigPost2)(id, SEL, NSString *, id, NSDictionary *);
+static void (*gOrigPost3)(id, SEL, NSString *, id);
+
+static BOOL APInterestingNotif(NSString *name) {
+    if (!name.length) return NO;
+    const char *n = name.UTF8String;
+    return APHasCI(n, "PlayFinish") || APHasCI(n, "DidPlayFinish") ||
+           APHasCI(n, "PlayEnd") || APHasCI(n, "VideoEnd") ||
+           APHasCI(n, "PlayToEnd") || APHasCI(n, "DidFinishPlay") ||
+           APHasCI(n, "AutoPlayNext") || APHasCI(n, "PlayNext") ||
+           APHasCI(n, "DidPlayComplete");
+}
+
+static void APNoteNotif(NSString *name) {
+    if (!APInterestingNotif(name)) return;
+    BOOL isNew = NO;
+    @synchronized(gLock) {
+        if (![gSeenNotifs containsObject:name]) {
+            [gSeenNotifs addObject:name];
+            [gNotifOrder addObject:name];
+            isNew = YES;
+        }
+    }
+    if (isNew) {
+        APLog(@"NOTIF first-seen: %@", name);
+        APWrite(gDumpPath, [NSString stringWithFormat:@"[notif] %@\n", name]);
+    }
+    if (APHasCI(name.UTF8String, "PlayFinish") || APHasCI(name.UTF8String, "DidPlayFinish") ||
+        APHasCI(name.UTF8String, "PlayToEnd") || APHasCI(name.UTF8String, "DidPlayComplete")) {
+        APOnFinish(name);
+    }
+}
+
+static void impPost1(id self, SEL _cmd, NSNotification *n) {
+    NSString *name = n.name;
+    gOrigPost1(self, _cmd, n);
+    @autoreleasepool { APNoteNotif(name); }
+}
+
+static void impPost2(id self, SEL _cmd, NSString *name, id obj, NSDictionary *info) {
+    gOrigPost2(self, _cmd, name, obj, info);
+    @autoreleasepool { APNoteNotif(name); }
+}
+
+static void impPost3(id self, SEL _cmd, NSString *name, id obj) {
+    gOrigPost3(self, _cmd, name, obj);
+    @autoreleasepool { APNoteNotif(name); }
+}
+
+static void APInstallNotifSniffer(void) {
+    Class c = [NSNotificationCenter class];
+    Method m1 = class_getInstanceMethod(c, @selector(postNotification:));
+    Method m2 = class_getInstanceMethod(c, @selector(postNotificationName:object:userInfo:));
+    Method m3 = class_getInstanceMethod(c, @selector(postNotificationName:object:));
+    if (m1) {
+        gOrigPost1 = (void (*)(id, SEL, NSNotification *))method_getImplementation(m1);
+        method_setImplementation(m1, (IMP)impPost1);
+    }
+    if (m2) {
+        gOrigPost2 = (void (*)(id, SEL, NSString *, id, NSDictionary *))method_getImplementation(m2);
+        method_setImplementation(m2, (IMP)impPost2);
+    }
+    if (m3) {
+        gOrigPost3 = (void (*)(id, SEL, NSString *, id))method_getImplementation(m3);
+        method_setImplementation(m3, (IMP)impPost3);
+    }
+    APLog(@"notification sniffer installed (%d/%d/%d)", !!m1, !!m2, !!m3);
+}
+
+#pragma mark - 直播倒计时悬浮标签
+
+static NSString *APU8(const unsigned char *bytes, size_t n);   // 前向声明
+
+static UILabel *gCountdownLabel = nil;
+
+static UILabel *APCountdownLabel(void) {
+    if (gCountdownLabel) return gCountdownLabel;
+    UILabel *l = [[UILabel alloc] initWithFrame:CGRectMake(0, 0, 96, 32)];
+    l.textAlignment = NSTextAlignmentCenter;
+    l.font = [UIFont boldSystemFontOfSize:17.0];
+    l.textColor = [UIColor whiteColor];
+    l.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.55];
+    l.layer.cornerRadius = 16.0;
+    l.layer.masksToBounds = YES;
+    l.userInteractionEnabled = NO;
+    l.hidden = YES;
+    gCountdownLabel = l;
+    return l;
+}
+
+// 找到承载倒计时的窗口（优先 keyWindow），挂在安全区右上角下方
+static void APShowCountdown(NSTimeInterval remain, NSTimeInterval limit) {
+    UIWindow *win = nil;
+    for (UIWindow *w in [UIApplication sharedApplication].windows) {
+        if (w.isKeyWindow) { win = w; break; }
+    }
+    if (!win) win = [UIApplication sharedApplication].windows.firstObject;
+    if (!win) return;
+
+    UILabel *l = APCountdownLabel();
+    if (l.superview != win) {
+        [l removeFromSuperview];
+        [win addSubview:l];
+        [win bringSubviewToFront:l];
+    }
+
+    CGFloat topInset = 0;
+    if (@available(iOS 11.0, *)) topInset = win.safeAreaInsets.top;
+    CGFloat x = win.bounds.size.width - l.bounds.size.width - 16.0;
+    CGFloat y = topInset + 56.0;
+    l.frame = CGRectMake(x, y, 96, 32);
+
+    NSInteger secs = (NSInteger)ceil(remain);
+    if (secs < 0) secs = 0;
+    // 中文「秒」用字节数组构造，避免源码编码问题
+    static NSString *suffix = nil;
+    if (!suffix) {
+        static const unsigned char b[] = {0xE7,0xA7,0x92,0x00};   // 秒
+        suffix = APU8(b, sizeof(b) - 1);
+    }
+    l.text = [NSString stringWithFormat:@"%ld%@", (long)secs, suffix];
+    // 最后 3 秒变红提示
+    if (remain <= 3.0) {
+        l.backgroundColor = [UIColor colorWithRed:0.85 green:0.22 blue:0.22 alpha:0.75];
+    } else {
+        l.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.55];
+    }
+    l.hidden = NO;
+}
+
+static void APHideCountdown(void) {
+    if (gCountdownLabel && !gCountdownLabel.hidden) gCountdownLabel.hidden = YES;
+}
+
+#pragma mark - 直播停留计时
+
+// 直播永远没有「播完」，只能按停留时长兜底。
+
+// 中文不能用 @"…" 直接量：clang 在非 UTF-8 源文件下会把多字节字面量搞坏，
+// 产物里查不到原字节（这个坑 README-twgate 里已经记过一次）。
+// 统一用 unsigned char 字节数组 + stringWithUTF8String: 构造。
+static NSString *APU8(const unsigned char *bytes, size_t n) {
+    char buf[128];
+    if (n >= sizeof(buf)) n = sizeof(buf) - 1;
+    memcpy(buf, bytes, n);
+    buf[n] = 0;
+    return [NSString stringWithUTF8String:buf];
+}
+
+// 点击进入直播间
+static NSString *APStrClickEnterLive(void) {
+    static const unsigned char b[] = {0xE7,0x82,0xB9,0xE5,0x87,0xBB,0xE8,0xBF,0x9B,0xE5,0x85,0xA5,
+                                      0xE7,0x9B,0xB4,0xE6,0x92,0xAD,0xE9,0x97,0xB4,0x00};
+    static NSString *s = nil;
+    if (!s) s = APU8(b, sizeof(b) - 1);
+    return s;
+}
+
+
+
+// 只扫「当前那一屏」：把查找根限定到信息流滚动视图，并且只认落在屏幕
+// 可见区域内的「点击进入直播间」标签。不扫整个窗口，否则侧边栏、消息入口、
+// 顶部 tab 上的文字会把普通视频误判成直播。
+// 唯一的直播判定：屏幕上出现「点击进入直播间」。
+// 别的都不认 —— 类名、isLive、awemeType 都会误伤普通视频（实况照片、推荐卡片等）。
+static BOOL APCurrentPageIsLive(void) {
+    UIWindow *win = nil;
+    for (UIWindow *w in [UIApplication sharedApplication].windows) {
+        if (w.isKeyWindow) { win = w; break; }
+    }
+    if (!win) win = [UIApplication sharedApplication].windows.firstObject;
+    if (!win) return NO;
+
+    NSString *target = APStrClickEnterLive();
+    NSMutableArray<UIView *> *stack = [NSMutableArray arrayWithObject:win];
+    int guard = 0;
+    while (stack.count && guard++ < 8000) {
+        UIView *v = stack.lastObject;
+        [stack removeLastObject];
+
+        NSString *txt = nil;
+        if ([v isKindOfClass:[UILabel class]]) {
+            txt = ((UILabel *)v).text;
+        } else {
+            txt = [v accessibilityLabel];
+        }
+        if (txt.length && [txt containsString:target]) {
+            // 必须真的显示着（隐藏/透明/零尺寸都不算）
+            CGRect r = [v convertRect:v.bounds toView:win];
+            if (!v.hidden && v.alpha > 0.01 &&
+                r.size.width > 40 && r.size.height > 10 &&
+                CGRectIntersectsRect(r, win.bounds)) {
+                return YES;
+            }
+        }
+        for (UIView *sub in v.subviews) [stack addObject:sub];
+    }
+    return NO;
+}
+
+static NSTimeInterval APLiveLimitSeconds(void) {
+    id v = [[NSUserDefaults standardUserDefaults] objectForKey:@"DYYYAPFixLiveSeconds"];
+    if ([v isKindOfClass:[NSNumber class]] && [v doubleValue] > 1) return [v doubleValue];
+    return 10.0;   // 直播卡片默认停 10 秒就翻
+}
+
+// 直播停留计时：同一条直播（contentOffset 不变）累计超过阈值就翻页
+static void APLiveTick(void) {
+    static CGFloat lastY = -1;
+    static NSTimeInterval enteredAt = 0;
+    static NSTimeInterval lastDump = 0;
+    gTickCount++;
+
+    UIScrollView *sv = APFindFeedScrollView();
+    if (!sv) {
+        static NSTimeInterval lastNoSV = 0;
+        NSTimeInterval t0 = CACurrentMediaTime();
+        if (t0 - lastNoSV > 10.0) {
+            lastNoSV = t0;
+            APLog(@"live: no feed scroll view (top=%@)", NSStringFromClass([APTopVC() class]));
+        }
+        return;
+    }
+    CGFloat y = sv.contentOffset.y;
+
+    // 用户一动就重置
+    if (sv.isDragging || sv.isDecelerating) { lastY = -1; enteredAt = 0; APHideCountdown(); return; }
+    if (lastY < 0 || fabs(y - lastY) > 8) { lastY = y; enteredAt = CACurrentMediaTime(); APHideCountdown(); return; }
+
+    BOOL isLive = APCurrentPageIsLive();
+
+    // 诊断：每 10 秒打一次状态，确认判定和计时都活着
+    NSTimeInterval now = CACurrentMediaTime();
+    if (now - lastDump > 10.0) {
+        lastDump = now;
+        CGFloat stayNow = isLive ? (now - enteredAt) : 0;
+        APLog(@"probe y=%.0f ticks=%ld live=%d stay=%.0fs limit=%.0fs",
+              y, (long)gTickCount, isLive, stayNow, APLiveLimitSeconds());
+    }
+
+    if (!isLive) { enteredAt = CACurrentMediaTime(); APHideCountdown(); return; }
+
+    NSTimeInterval stay = CACurrentMediaTime() - enteredAt;
+    NSTimeInterval limit = APLiveLimitSeconds();
+    NSTimeInterval remain = limit - stay;
+    if (remain < 0) remain = 0;
+    APShowCountdown(remain, limit);
+
+    if (stay >= limit) {
+        APLog(@"live: stayed %.0fs >= %.0fs, advance", stay, limit);
+        lastY = -1;
+        enteredAt = 0;
+        APHideCountdown();
+        APAdvance(@"live-timeout");
+    }
+}
+
+
+#pragma mark - 福袋自动参与（左上角福袋 → 发送评论参与抽奖）
+
+// 关键词（字节数组构造，避免中文直接量在 clang 下丢失）
+static const unsigned char kU8_Join1[] = {0xE5, 0x8F, 0x91, 0xE9, 0x80, 0x81, 0xE8, 0xAF, 0x84, 0xE8, 0xAE, 0xBA, 0x20, 0xE5, 0x8F, 0x82, 0xE4, 0xB8, 0x8E, 0xE6, 0x8A, 0xBD, 0xE5, 0xA5, 0x96, 0x00};
+static const unsigned char kU8_Join2[] = {0xE5, 0x8F, 0x91, 0xE9, 0x80, 0x81, 0xE8, 0xAF, 0x84, 0xE8, 0xAE, 0xBA, 0xE5, 0x8F, 0x82, 0xE4, 0xB8, 0x8E, 0xE6, 0x8A, 0xBD, 0xE5, 0xA5, 0x96, 0x00};
+static const unsigned char kU8_Join3[] = {0xE5, 0x8F, 0x82, 0xE4, 0xB8, 0x8E, 0xE6, 0x8A, 0xBD, 0xE5, 0xA5, 0x96, 0x00};
+static const unsigned char kU8_Join4[] = {0xE5, 0x8F, 0x82, 0xE4, 0xB8, 0x8E, 0xE7, 0xA6, 0x8F, 0xE8, 0xA2, 0x8B, 0x00};
+static const unsigned char kU8_Join5[] = {0xE7, 0xAB, 0x8B, 0xE5, 0x8D, 0xB3, 0xE5, 0x8F, 0x82, 0xE4, 0xB8, 0x8E, 0x00};
+static const unsigned char kU8_Join6[] = {0xE6, 0x88, 0x91, 0xE8, 0xA6, 0x81, 0xE5, 0x8F, 0x82, 0xE4, 0xB8, 0x8E, 0x00};
+static const unsigned char kU8_Join7[] = {0xE5, 0x8E, 0xBB, 0xE5, 0x8F, 0x82, 0xE4, 0xB8, 0x8E, 0x00};
+static const unsigned char kU8_Join8[] = {0xE7, 0xAB, 0x8B, 0xE5, 0x8D, 0xB3, 0xE5, 0x8F, 0x82, 0xE5, 0x8A, 0xA0, 0x00};
+static const unsigned char kU8_Join9[] = {0xE6, 0x8A, 0xA2, 0xE7, 0xA6, 0x8F, 0xE8, 0xA2, 0x8B, 0x00};
+static const unsigned char kU8_Join10[] = {0xE9, 0xA9, 0xAC, 0xE4, 0xB8, 0x8A, 0xE5, 0x8F, 0x82, 0xE4, 0xB8, 0x8E, 0x00};
+static const unsigned char kU8_Join11[] = {0xE4, 0xB8, 0x80, 0xE9, 0x94, 0xAE, 0xE5, 0x8F, 0x82, 0xE4, 0xB8, 0x8E, 0x00};
+static const unsigned char kU8_Join12[] = {0xE5, 0x8F, 0x82, 0xE4, 0xB8, 0x8E, 0xE9, 0xA2, 0x86, 0xE5, 0xA5, 0x96, 0x00};
+static const unsigned char kU8_Join13[] = {0xE7, 0x82, 0xB9, 0xE5, 0x87, 0xBB, 0xE5, 0x8F, 0x82, 0xE4, 0xB8, 0x8E, 0x00};
+static const unsigned char kU8_Join14[] = {0xE7, 0xAB, 0x8B, 0xE5, 0x8D, 0xB3, 0xE6, 0x8A, 0xA2, 0x00};
+static const unsigned char kU8_Join15[] = {0xE9, 0xA9, 0xAC, 0xE4, 0xB8, 0x8A, 0xE6, 0x8A, 0xA2, 0x00};
+static const unsigned char kU8_Join16[] = {0xE4, 0xB8, 0x80, 0xE9, 0x94, 0xAE, 0xE6, 0x8A, 0xA2, 0x00};
+static const unsigned char kU8_Join17[] = {0xE6, 0x8A, 0xA2, 0xE8, 0xB4, 0xAD, 0x00};
+static const unsigned char kU8_Bag[] = {0xE7, 0xA6, 0x8F, 0xE8, 0xA2, 0x8B, 0x00};
+
+static NSString *APU8S(const unsigned char *b) {
+    size_t n = 0;
+    while (b[n]) n++;
+    return APU8(b, n);
+}
+
+static UIWindow *APKeyWindow(void) {
+    UIWindow *fallback = nil;
+    for (UIWindow *w in [UIApplication sharedApplication].windows) {
+        if (w.isHidden || w.alpha < 0.01) continue;
+        if (w.isKeyWindow) return w;
+        if (!fallback) fallback = w;
+    }
+    return fallback ?: [UIApplication sharedApplication].windows.firstObject;
+}
+
+static NSArray<UIWindow *> *APAllWindows(void) {
+    NSMutableArray<UIWindow *> *out = [NSMutableArray array];
+    for (UIWindow *w in [UIApplication sharedApplication].windows) {
+        if (w.hidden || w.alpha < 0.01) continue;
+        [out addObject:w];
+    }
+    for (UIScene *scene in [UIApplication sharedApplication].connectedScenes) {
+        if (![scene isKindOfClass:[UIWindowScene class]]) continue;
+        for (UIWindow *w in ((UIWindowScene *)scene).windows) {
+            if (w.hidden || w.alpha < 0.01) continue;
+            if (![out containsObject:w]) [out addObject:w];
+        }
+    }
+    return out;
+}
+
+// 关注领取 / 领取 / 点击领取 / 立即领取
+static const unsigned char kU8_FollowClaim[] = {0xE5,0x85,0xB3,0xE6,0xB3,0xA8,0xE9,0xA2,0x86,0xE5,0x8F,0x96,0x00};
+static const unsigned char kU8_Claim[] = {0xE9,0xA2,0x86,0xE5,0x8F,0x96,0x00};
+
+static BOOL APMatchAny(NSString *text, NSArray<NSString *> *keys) {
+    if (!text.length) return NO;
+    for (NSString *k in keys) {
+        if (k.length && [text rangeOfString:k].location != NSNotFound) return YES;
+    }
+    return NO;
+}
+
+static NSInteger gFudaiWalkLastCount = 0;
+
+static void APFudaiWalk(UIView *root, void (^blk)(UIView *v, BOOL *stop)) {
+    NSMutableArray<UIView *> *queue = [NSMutableArray arrayWithObject:root];
+    NSUInteger head = 0;
+    NSInteger guard = 0;
+    while (head < queue.count && guard++ < 30000) {
+        UIView *v = queue[head++];
+        if (v.hidden || v.alpha < 0.01) continue;
+        BOOL stop = NO;
+        blk(v, &stop);
+        if (stop) { gFudaiWalkLastCount = guard; return; }
+        for (UIView *s in v.subviews) [queue addObject:s];
+    }
+    gFudaiWalkLastCount = guard;
+}
+
+static NSString *APFudaiText(UIView *v) {
+    if ([v isKindOfClass:[UILabel class]]) {
+        UILabel *l = (UILabel *)v;
+        if (l.text.length) return l.text;
+        if (l.attributedText.length) return l.attributedText.string;
+    }
+    if ([v isKindOfClass:[UIButton class]]) {
+        UIButton *b = (UIButton *)v;
+        NSString *t = [b titleForState:UIControlStateNormal];
+        if (!t.length) t = b.titleLabel.text;
+        if (t.length) return t;
+    }
+    if ([v isKindOfClass:[UITextField class]]) {
+        UITextField *f = (UITextField *)v;
+        return f.text.length ? f.text : f.placeholder;
+    }
+    if ([v isKindOfClass:[UITextView class]]) return ((UITextView *)v).text;
+
+    // LynxTextView：文字在 ui.renderer.attrStr.string（LynxUIText → LynxTextRenderer）
+    {
+        Class tvCls = NSClassFromString(@"LynxTextView");
+        if (tvCls && [v isKindOfClass:tvCls]) {
+            NSArray<NSString *> *paths = @[@"ui.renderer.attrStr.string",
+                                           @"textRenderer.attrStr.string",
+                                           @"textRenderer.textStorage.contents.string"];
+            for (NSString *path in paths) {
+                @try {
+                    id val = [v valueForKeyPath:path];
+                    if ([val isKindOfClass:[NSString class]] && ((NSString *)val).length)
+                        return (NSString *)val;
+                    if ([val isKindOfClass:[NSAttributedString class]] &&
+                        ((NSAttributedString *)val).string.length)
+                        return ((NSAttributedString *)val).string;
+                } @catch (NSException *e) {}
+            }
+        }
+    }
+
+    // LynxTextView / 其它自绘文本控件：没有 UILabel 的 text 属性，
+    // 但可能响应 text / attributedText / string，用 KVC 兜住
+    for (NSString *key in @[@"text", @"attributedText", @"string", @"content"]) {
+        @try {
+            if (![v respondsToSelector:NSSelectorFromString(key)]) continue;
+            id val = [v valueForKey:key];
+            if ([val isKindOfClass:[NSString class]] && ((NSString *)val).length) return (NSString *)val;
+            if ([val isKindOfClass:[NSAttributedString class]] && ((NSAttributedString *)val).string.length)
+                return ((NSAttributedString *)val).string;
+        } @catch (NSException *e) {}
+    }
+    NSString *label = v.accessibilityLabel;
+    if ([label isKindOfClass:[NSString class]] && label.length) return label;
+    id av = nil;
+    @try { av = [v accessibilityValue]; } @catch (NSException *e) {}
+    if ([av isKindOfClass:[NSString class]] && ((NSString *)av).length) return (NSString *)av;
+    return nil;
+}
+
+// 合成触摸（iOS 15/16 可用；字段缺失就放弃，不崩）
+static BOOL APSynthesizeTap(UIView *view, CGPoint point) {
+    UIWindow *win = view.window ?: APKeyWindow();
+    if (!win) return NO;
+    CGPoint wp = [view convertPoint:point toView:win];
+    Class touchCls = [UITouch class];
+    const char *locKey = NULL;
+    if (class_getInstanceVariable(touchCls, "_tapLocation")) locKey = "_tapLocation";
+    else if (class_getInstanceVariable(touchCls, "_locationInWindow")) locKey = "_locationInWindow";
+    if (!locKey) return NO;
+    if (!class_getInstanceVariable(touchCls, "_phase") ||
+        !class_getInstanceVariable(touchCls, "_window") ||
+        !class_getInstanceVariable(touchCls, "_view")) return NO;
+    NSString *locKeyStr = [NSString stringWithUTF8String:locKey];
+    @try {
+        UITouch *touch = [[UITouch alloc] init];
+        [touch setValue:[NSValue valueWithCGPoint:wp] forKey:locKeyStr];
+        [touch setValue:[NSDate date] forKey:@"_timestamp"];
+        [touch setValue:@(1) forKey:@"_tapCount"];
+        [touch setValue:@(UITouchPhaseBegan) forKey:@"_phase"];
+        [touch setValue:win forKey:@"_window"];
+        [touch setValue:view forKey:@"_view"];
+        [touch setValue:@[] forKey:@"_gestureRecognizers"];
+
+        UIEvent *event = [[UIEvent alloc] init];
+        NSMethodSignature *sig = [event methodSignatureForSelector:@selector(_addTouch:forDelayedDelivery:)];
+        if (sig) {
+            NSInvocation *inv = [NSInvocation invocationWithMethodSignature:sig];
+            [inv setTarget:event];
+            [inv setSelector:@selector(_addTouch:forDelayedDelivery:)];
+            id touchArg = touch;
+            BOOL noDelivery = NO;
+            [inv setArgument:&touchArg atIndex:2];
+            [inv setArgument:&noDelivery atIndex:3];
+            [inv invoke];
+        } else {
+            [event setValue:[NSSet setWithObject:touch] forKey:@"_touches"];
+        }
+        [[UIApplication sharedApplication] sendEvent:event];
+        [touch setValue:@(UITouchPhaseEnded) forKey:@"_phase"];
+        [touch setValue:[NSValue valueWithCGPoint:wp] forKey:locKeyStr];
+        [[UIApplication sharedApplication] sendEvent:event];
+        return YES;
+    } @catch (NSException *e) {
+        return NO;
+    }
+}
+
+// 找到 view 所在的 UITableViewCell / UITableView，直接调 delegate 的 didSelectRow
+// 直接调 ConfigurableShortTouchView 的 delegate clickView:useLynx:
+// （协议 IESLiveConfigurableShortTouchViewDelegate 的点击回调）
+static BOOL APShortTouchClick(UIView *view) {
+    Class stCls = NSClassFromString(@"IESLiveConfigurableShortTouchView");
+    if (!stCls) return NO;
+    UIView *target = nil;
+    for (UIView *a = view; a; a = a.superview) {
+        if ([a isKindOfClass:stCls]) { target = a; break; }
+    }
+    if (!target) return NO;
+    id del = nil;
+    @try { del = [target valueForKey:@"delegate"]; } @catch (NSException *e) {}
+    if (!del) return NO;
+    SEL sel = NSSelectorFromString(@"clickView:useLynx:");
+    if (![del respondsToSelector:sel]) return NO;
+    BOOL useLynx = NO;
+    @try { useLynx = [[target valueForKey:@"useLynx"] boolValue]; } @catch (NSException *e) {}
+    ((void (*)(id, SEL, UIView *, BOOL))objc_msgSend)(del, sel, target, useLynx);
+    APLog(@"shorttouch click: del=%@ view=%@ useLynx=%d",
+          NSStringFromClass([del class]), NSStringFromClass([target class]), useLynx);
+    return YES;
+}
+
+static BOOL APTableSelectView(UIView *view) {
+    UIView *cur = view;
+    UITableViewCell *cell = nil;
+    UITableView *tv = nil;
+    for (int i = 0; i < 12 && cur; i++) {
+        if ([cur isKindOfClass:[UITableViewCell class]]) cell = (UITableViewCell *)cur;
+        if ([cur isKindOfClass:[UITableView class]]) { tv = (UITableView *)cur; break; }
+        cur = cur.superview;
+    }
+    if (!cell || !tv) return NO;
+    NSIndexPath *ip = [tv indexPathForCell:cell];
+    if (!ip) return NO;
+
+    // 优先直接调祖先视图（IESLiveShortTouchActionView）自己的 didSelectRow 实现
+    UIView *host = nil;
+    BOOL passedTV = NO;
+    for (UIView *a = view; a; a = a.superview) {
+        if (a == tv) { passedTV = YES; continue; }
+        if (passedTV && [a respondsToSelector:@selector(tableView:didSelectRowAtIndexPath:)]) { host = a; break; }
+    }
+    if (host) {
+        [(id)host tableView:tv didSelectRowAtIndexPath:ip];
+        APLog(@"table select@host: %@ ip=%@ host=%@", NSStringFromClass([cell class]), ip,
+              NSStringFromClass([host class]));
+        return YES;
+    }
+
+    id del = tv.delegate;
+    if ([del respondsToSelector:@selector(tableView:didSelectRowAtIndexPath:)]) {
+        [del tableView:tv didSelectRowAtIndexPath:ip];
+        APLog(@"table select: %@ ip=%@ del=%@", NSStringFromClass([cell class]), ip,
+              NSStringFromClass([del class]));
+        return YES;
+    }
+    return NO;
+}
+
+static BOOL APTapView(UIView *view) {
+    if (!view) return NO;
+    UIView *cur = view;
+    for (int i = 0; i < 6 && cur; i++) {
+        if ([cur isKindOfClass:[UIControl class]] && cur.isUserInteractionEnabled) {
+            [(UIControl *)cur sendActionsForControlEvents:UIControlEventTouchUpInside];
+            return YES;
+        }
+        cur = cur.superview;
+    }
+    if ([view respondsToSelector:@selector(accessibilityActivate)]) {
+        if ([view accessibilityActivate]) {
+            APLog(@"tap acc: %@ ok", NSStringFromClass([view class]));
+            return YES;
+        }
+    }
+    if (APShortTouchClick(view)) return YES;
+    if (APTableSelectView(view)) return YES;
+    UIWindow *win = view.window ?: APKeyWindow();
+    CGPoint wp = CGPointZero;
+    UIView *hit = nil;
+    if (win) {
+        wp = [view convertPoint:CGPointMake(CGRectGetMidX(view.bounds), CGRectGetMidY(view.bounds)) toView:win];
+        hit = [win hitTest:wp withEvent:nil];
+    }
+    APLog(@"tap path: view=%@ hit=%@ wp=%@ grs=%lu",
+          NSStringFromClass([view class]), hit ? NSStringFromClass([hit class]) : @"nil",
+          NSStringFromCGPoint(wp), (unsigned long)view.gestureRecognizers.count);
+    return APSynthesizeTap(hit ?: view,
+                           hit ? CGPointMake(CGRectGetMidX(hit.bounds), CGRectGetMidY(hit.bounds))
+                               : CGPointMake(CGRectGetMidX(view.bounds), CGRectGetMidY(view.bounds)));
+}
+
+static NSArray<NSString *> *APFudaiJoinKeys(void) {
+    static NSArray<NSString *> *keys;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        keys = @[APU8S(kU8_Join1), APU8S(kU8_Join2), APU8S(kU8_Join3), APU8S(kU8_Join4),
+                 APU8S(kU8_Join5), APU8S(kU8_Join6), APU8S(kU8_Join7), APU8S(kU8_Join8),
+                 APU8S(kU8_Join9), APU8S(kU8_Join10), APU8S(kU8_Join11), APU8S(kU8_Join12),
+                 APU8S(kU8_Join13), APU8S(kU8_Join14), APU8S(kU8_Join15), APU8S(kU8_Join16),
+                 APU8S(kU8_Join17)];
+    });
+    return keys;
+}
+
+// 找参与按钮：全部窗口、下半屏、匹配关键词、优先 UIControl、靠近底部
+// 无障碍子节点：accessibilityElements 数组 + UIAccessibilityContainer 非正式协议
+// （Lynx/H5/WebKit 文本在这些容器里，不在 UILabel 上）
+static NSArray *APFudaiA11yChildren(id node) {
+    NSMutableArray *out = [NSMutableArray array];
+    @try {
+        if ([node respondsToSelector:@selector(accessibilityElements)]) {
+            id arr = [node accessibilityElements];
+            if ([arr isKindOfClass:[NSArray class]]) [out addObjectsFromArray:(NSArray *)arr];
+        }
+        if ([node respondsToSelector:@selector(accessibilityElementCount)] &&
+            [node respondsToSelector:@selector(accessibilityElementAtIndex:)]) {
+            NSInteger n = (NSInteger)[(id)node accessibilityElementCount];
+            if (n > 0 && n < 2000) {
+                for (NSInteger i = 0; i < n; i++) {
+                    id c = [(id)node accessibilityElementAtIndex:i];
+                    if (c) [out addObject:c];
+                }
+            }
+        }
+    } @catch (NSException *e) {}
+    return out;
+}
+
+// 在各窗口的无障碍树里找标签匹配 keys 的元素，返回换算后的可点视图
+static UIView *APFudaiFindA11y(NSArray<NSString *> *keys, CGFloat minYRatio) {
+    for (UIWindow *win in APAllWindows()) {
+        CGFloat minY = win.bounds.size.height * minYRatio;
+        __block UIView *hit = nil;
+        APFudaiWalk(win, ^(UIView *v, BOOL *stop) {
+            if (hit) { *stop = YES; return; }
+            NSMutableArray *q = [NSMutableArray arrayWithObject:v];
+            NSInteger guard = 0;
+            while (q.count && !hit && guard++ < 4000) {
+                id node = q.firstObject;
+                [q removeObjectAtIndex:0];
+                @try {
+                    if ([node respondsToSelector:@selector(accessibilityLabel)]) {
+                        NSString *label = [node accessibilityLabel];
+                        if ([label isKindOfClass:[NSString class]] && APMatchAny(label, keys)) {
+                            CGRect fr = CGRectZero;
+                            if ([node respondsToSelector:@selector(accessibilityFrame)]) {
+                                fr = [(id)node accessibilityFrame];
+                            }
+                            if (fr.size.width >= 8 && fr.size.height >= 8 && CGRectGetMidY(fr) >= minY) {
+                                CGPoint sp = CGPointMake(CGRectGetMidX(fr), CGRectGetMidY(fr));
+                                CGPoint local = CGPointMake(sp.x - win.frame.origin.x, sp.y - win.frame.origin.y);
+                                UIView *h = [win hitTest:local withEvent:nil];
+                                if (h) { hit = h; }
+                            }
+                        }
+                    }
+                } @catch (NSException *e) {}
+                if (hit) break;
+                [q addObjectsFromArray:APFudaiA11yChildren(node)];
+            }
+        });
+        if (hit) return hit;
+    }
+    return nil;
+}
+
+// 无障碍树 dump（用于定位 Lynx/H5 文本）
+static void APFudaiDumpA11y(void) {
+    static NSTimeInterval last = 0;
+    NSTimeInterval now = CACurrentMediaTime();
+    if (now - last < 30.0) return;
+    last = now;
+    NSMutableString *out = [NSMutableString string];
+    for (UIWindow *win in APAllWindows()) {
+        [out appendFormat:@"WINDOW %@\n", NSStringFromClass([win class])];
+        APFudaiWalk(win, ^(UIView *v, BOOL *stop) {
+            NSArray *children = APFudaiA11yChildren(v);
+            for (id node in children) {
+                @try {
+                    if (![node respondsToSelector:@selector(accessibilityLabel)]) continue;
+                    NSString *lb = [node accessibilityLabel];
+                    if (![lb isKindOfClass:[NSString class]] || !lb.length) continue;
+                    CGRect fr = CGRectZero;
+                    if ([node respondsToSelector:@selector(accessibilityFrame)]) fr = [(id)node accessibilityFrame];
+                    [out appendFormat:@"  [%@] %@ %@\n", NSStringFromClass([node class]), NSStringFromCGRect(fr), lb];
+                    if (out.length > 200000) { *stop = YES; return; }
+                } @catch (NSException *e) {}
+            }
+        });
+    }
+    NSString *path = [NSTemporaryDirectory() stringByAppendingPathComponent:@"DYYYAPFix-a11y.txt"];
+    [out writeToFile:path atomically:YES encoding:NSUTF8StringEncoding error:nil];
+    APLog(@"fudai-a11y dumped len=%ld", (long)out.length);
+}
+
+static UIView *APFudaiFindJoin(void) {
+    NSArray<NSString *> *keys = APFudaiJoinKeys();
+    __block UIView *best = nil;
+    __block NSInteger bestScore = -100000;
+    for (UIWindow *win in APAllWindows()) {
+        CGFloat H = win.bounds.size.height;
+        CGFloat minY = H * 0.30;
+        APFudaiWalk(win, ^(UIView *v, BOOL *stop) {
+            NSString *t = APFudaiText(v);
+            if (!APMatchAny(t, keys)) return;
+            CGRect f = [v convertRect:v.bounds toView:nil];
+            if (f.size.width < 8 || f.size.height < 8) return;
+            CGFloat cy = CGRectGetMidY(f);
+            if (cy < minY) return;
+            NSInteger score = 0;
+            UIView *c = v;
+            for (int i = 0; i < 6 && c; i++) {
+                if ([c isKindOfClass:[UIControl class]]) { score += 1000; break; }
+                c = c.superview;
+            }
+            score += (NSInteger)(cy / MAX(H, 1.0) * 200.0);
+            if (f.size.width * f.size.height > 80000) score -= 150;
+            if (score > bestScore) { bestScore = score; best = v; }
+        });
+    }
+    if (best) return best;
+
+    // 无障碍元素兜底（Lynx/H5 面板），同样扫描全部窗口
+    __block UIView *a11yHit = nil;
+    for (UIWindow *win in APAllWindows()) {
+        CGFloat minY = win.bounds.size.height * 0.30;
+        APFudaiWalk(win, ^(UIView *v, BOOL *stop) {
+            if (a11yHit) { *stop = YES; return; }
+            NSArray *els = v.accessibilityElements;
+            if (![els isKindOfClass:[NSArray class]] || !els.count) return;
+            for (id el in els) {
+                if (![el respondsToSelector:@selector(accessibilityLabel)] ||
+                    ![el respondsToSelector:@selector(accessibilityFrame)]) continue;
+                NSString *label = [el accessibilityLabel];
+                if (!APMatchAny(label, keys)) continue;
+                CGRect fr = [(id)el accessibilityFrame];
+                if (fr.size.width < 8 || fr.size.height < 8) continue;
+                if (CGRectGetMidY(fr) < minY) continue;
+                CGPoint sp = CGPointMake(CGRectGetMidX(fr), CGRectGetMidY(fr));
+                CGPoint local = CGPointMake(sp.x - win.frame.origin.x, sp.y - win.frame.origin.y);
+                UIView *hit = [win hitTest:local withEvent:nil];
+                if (hit) { a11yHit = hit; *stop = YES; return; }
+            }
+        });
+        if (a11yHit) break;
+    }
+    if (a11yHit) return a11yHit;
+    a11yHit = APFudaiFindA11y(keys, 0.30);
+    return a11yHit;
+}
+
+// 找左上角福袋入口。类名子串 LotteryFloatingView 覆盖：
+//   IESLiveLotteryFloatingView（41.7 实测仍在）
+//   AWELiveCommercialLotteryFloatingView（团购福袋）
+// 兜底：上半屏文字「福袋」/「关注领取」/「领取」
+static UIView *APFudaiFindEntry(void) {
+    NSArray<UIWindow *> *wins = APAllWindows();
+    __block UIView *found = nil;
+    for (UIWindow *win in wins) {
+        APFudaiWalk(win, ^(UIView *v, BOOL *stop) {
+            if (found) { *stop = YES; return; }
+            NSString *cn = NSStringFromClass([v class]);
+            if ([cn containsString:@"LotteryFloatingView"] ||
+                [cn containsString:@"RedEnvelopeLynxView"]) { found = v; *stop = YES; }
+        });
+        if (found) break;
+    }
+    if (found) {
+        @try {
+            id btn = [found valueForKey:@"lotteryButton"];
+            if ([btn isKindOfClass:[UIView class]] && !((UIView *)btn).hidden &&
+                ((UIView *)btn).alpha > 0.01) return (UIView *)btn;
+        } @catch (NSException *e) {}
+        return found;
+    }
+
+    NSArray<NSString *> *textKeys = @[APU8S(kU8_Bag), APU8S(kU8_FollowClaim), APU8S(kU8_Claim)];
+    for (UIWindow *win in wins) {
+        APFudaiWalk(win, ^(UIView *v, BOOL *stop) {
+            if (found) { *stop = YES; return; }
+            NSString *t = APFudaiText(v);
+            if (!APMatchAny(t, textKeys)) return;
+            CGRect f = [v convertRect:v.bounds toView:nil];
+            if (f.size.width < 8 || f.size.height < 8) return;
+            if (CGRectGetMidY(f) < win.bounds.size.height * 0.5) { found = v; *stop = YES; }
+        });
+        if (found) break;
+    }
+    if (found) return found;
+    return APFudaiFindA11y(textKeys, 0.0);
+}
+
+// 诊断：每 10s 打一次窗口/视图信息，确认入口到底长什么样
+// 把完整视图树写到文件（限制行数），用于定位福袋入口的真实类名/文案
+static void APFudaiDumpTree(void) {
+    static NSTimeInterval last = 0;
+    NSTimeInterval now = CACurrentMediaTime();
+    if (now - last < 30.0) return;
+    last = now;
+
+    NSMutableString *out = [NSMutableString stringWithCapacity:200000];
+    [out appendFormat:@"== topVC=%@\n", NSStringFromClass([APTopVC() class])];
+    NSArray<UIWindow *> *wins = APAllWindows();
+    [out appendFormat:@"== windows=%ld\n", (long)wins.count];
+    __block NSInteger total = 0;
+    for (UIWindow *win in wins) {
+        [out appendFormat:@"WINDOW %@ frame=%@\n", NSStringFromClass([win class]), NSStringFromCGRect(win.frame)];
+        APFudaiWalk(win, ^(UIView *v, BOOL *stop) {
+            if (total > 3000) { *stop = YES; return; }
+            total++;
+            NSString *t = APFudaiText(v);
+            if (t.length > 48) t = [t substringToIndex:48];
+            [out appendFormat:@"  %@%@ %@ %@\n", NSStringFromClass([v class]),
+                  v.hidden ? @"(H)" : @"", t.length ? t : @"-",
+                  CGRectIsNull(v.window.bounds) ? @"-" : NSStringFromCGRect([v convertRect:v.bounds toView:nil])];
+        });
+    }
+    [out appendFormat:@"== total=%ld\n", (long)total];
+    NSString *path = [NSTemporaryDirectory() stringByAppendingPathComponent:@"DYYYAPFix-tree.txt"];
+    NSError *err = nil;
+    [out writeToFile:path atomically:YES encoding:NSUTF8StringEncoding error:&err];
+    APLog(@"fudai-tree written lines=%ld err=%@", (long)total, err ? err.localizedDescription : @"-");
+}
+
+// 一次性 dump 关键类的方法/字段，用于摸清 LynxTextView 等自绘控件的文本入口
+// 递归打印对象的类名 + 字段值，用于摸清 LynxUIText / 福袋 item 的数据结构
+static NSString *APFudaiDesc(id obj, int depth) {
+    if (!obj) return @"nil";
+    if (depth > 2) return NSStringFromClass([obj class]);
+    if ([obj isKindOfClass:[NSString class]]) return (NSString *)obj;
+    if ([obj isKindOfClass:[NSNumber class]]) return [(NSNumber *)obj stringValue];
+    if (![obj isKindOfClass:[NSObject class]]) return @"?";
+    NSMutableString *out = [NSMutableString stringWithFormat:@"%@{", NSStringFromClass([obj class])];
+    unsigned int n = 0;
+    Ivar *ivs = class_copyIvarList([obj class], &n);
+    for (unsigned int i = 0; i < n && i < 40; i++) {
+        const char *nm = ivar_getName(ivs[i]);
+        const char *tp = ivar_getTypeEncoding(ivs[i]);
+        if (!nm || !tp) continue;
+        if (tp[0] == '@') {
+            id v = object_getIvar(obj, ivs[i]);
+            [out appendFormat:@" %s=%@;", nm, v ? APFudaiDesc(v, depth + 1) : @"nil"];
+        } else if (tp[0] == 'q' || tp[0] == 'Q' || tp[0] == 'i' || tp[0] == 'I' || tp[0] == 'd' || tp[0] == 'B' || tp[0] == 'c') {
+            @try {
+                id v = [obj valueForKey:[NSString stringWithUTF8String:nm]];
+                [out appendFormat:@" %s=%@;", nm, v ?: @"?"];
+            } @catch (NSException *e) {}
+        }
+    }
+    free(ivs);
+    [out appendString:@"}"];
+    return out;
+}
+
+static void APFudaiDumpRuntime(void) {
+    static NSTimeInterval last = 0;
+    NSTimeInterval now = CACurrentMediaTime();
+    if (now - last < 20.0) return;
+    last = now;
+
+    // 1) 快捷入口 cell 的 item
+    Class cellCls = NSClassFromString(@"IESLiveShortTouchActionCell");
+    if (cellCls) {
+        NSMutableSet<NSString *> *seen = [NSMutableSet set];
+        for (UIWindow *win in APAllWindows()) {
+            APFudaiWalk(win, ^(UIView *v, BOOL *stop) {
+                if (![v isKindOfClass:cellCls]) return;
+                @try {
+                    id item = [v valueForKey:@"item"];
+                    NSString *d = APFudaiDesc(item, 0);
+                    if (d.length && d.length < 800 && ![seen containsObject:d]) {
+                        [seen addObject:d];
+                        APLog(@"fudai-item: %@", d);
+                    }
+                } @catch (NSException *e) {}
+            });
+        }
+    }
+
+    // 1b) 快捷入口的数据源
+    Class viewCls = NSClassFromString(@"IESLiveShortTouchActionView");
+    if (viewCls) {
+        for (UIWindow *win in APAllWindows()) {
+            APFudaiWalk(win, ^(UIView *v, BOOL *stop) {
+                if (![v isKindOfClass:viewCls]) return;
+                @try {
+                    id ds = [v valueForKey:@"dataSource"];
+                    APLog(@"fudai-shorttouch-ds: %@", APFudaiDesc(ds, 0));
+                    *stop = YES;
+                } @catch (NSException *e) {}
+            });
+        }
+    }
+
+    // 2) LynxTextView 的文本载体
+    Class tvCls = NSClassFromString(@"LynxTextView");
+    if (tvCls) {
+        static NSInteger dumped = 0;
+        for (UIWindow *win in APAllWindows()) {
+            APFudaiWalk(win, ^(UIView *v, BOOL *stop) {
+                if (dumped >= 3) { *stop = YES; return; }
+                if (![v isKindOfClass:tvCls]) return;
+                @try {
+                    id ui = [v valueForKey:@"ui"];
+                    id tr = [v valueForKey:@"textRenderer"];
+                    id text = [v valueForKey:@"text"];
+                    APLog(@"fudai-lynxtext: text=%@ ui=%@ tr=%@", APFudaiDesc(text, 0),
+                          APFudaiDesc(ui, 0), APFudaiDesc(tr, 0));
+                    dumped++;
+                } @catch (NSException *e) { APLog(@"fudai-lynxtext err=%@", e.name); }
+            });
+        }
+    }
+}
+
+// dump 协议方法列表（找 IESLiveConfigurableShortTouchViewDelegate 的点击回调名）
+static void APFudaiDumpProtocols(void) {
+    static BOOL done = NO;
+    if (done) return;
+    done = YES;
+    NSArray<NSString *> *names = @[@"IESLiveConfigurableShortTouchViewDelegate",
+                                   @"IESLiveShortTouchActionScrollDelegate"];
+    for (NSString *name in names) {
+        Protocol *p = NSProtocolFromString(name);
+        if (!p) { APLog(@"fudai-proto: %@ NOT FOUND", name); continue; }
+        unsigned int n = 0;
+        struct objc_method_description *ms = protocol_copyMethodDescriptionList(p, YES, YES, &n);
+        NSMutableArray<NSString *> *arr = [NSMutableArray array];
+        for (unsigned int i = 0; i < n && i < 60; i++) {
+            const char *sel = sel_getName(ms[i].name);
+            if (sel) [arr addObject:[NSString stringWithUTF8String:sel]];
+        }
+        if (ms) free(ms);
+        APLog(@"fudai-proto: %@ required=[%@]", name, [arr componentsJoinedByString:@","]);
+    }
+}
+
+static void APFudaiDumpClassInfo(void) {
+    static BOOL done = NO;
+    if (done) return;
+    done = YES;
+    NSArray<NSString *> *names = @[@"LynxTextView", @"IESLiveShortTouchActionCell",
+                                   @"IESLiveShortTouchActionView", @"IESLiveBottomShortcutButton",
+                                   @"AnnieLiveBizAnnieXCardView", @"BDXLynxView", @"LynxView",
+                                   @"IESLiveConfigurableShortTouchView", @"IESLiveConfigurableShortTouchModel",
+                                   @"IESLiveShortTouchItem", @"IESLiveShortTouchActionDataSource"];
+    for (NSString *name in names) {
+        Class c = NSClassFromString(name);
+        if (!c) { APLog(@"fudai-cls: %@ NOT FOUND", name); continue; }
+        unsigned int n = 0;
+        Method *ms = class_copyMethodList(c, &n);
+        NSMutableArray<NSString *> *mn = [NSMutableArray array];
+        for (unsigned int i = 0; i < n && i < 120; i++) [mn addObject:NSStringFromSelector(method_getName(ms[i]))];
+        free(ms);
+        unsigned int vn = 0;
+        Ivar *iv = class_copyIvarList(c, &vn);
+        NSMutableArray<NSString *> *ivn = [NSMutableArray array];
+        for (unsigned int i = 0; i < vn && i < 60; i++) {
+            const char *nm = ivar_getName(iv[i]);
+            const char *tp = ivar_getTypeEncoding(iv[i]);
+            [ivn addObject:[NSString stringWithFormat:@"%s:%s", nm ?: "?", tp ?: "?"]];
+        }
+        free(iv);
+        APLog(@"fudai-cls: %@ methods=[%@] ivars=[%@]", name,
+              [mn componentsJoinedByString:@","], [ivn componentsJoinedByString:@","]);
+    }
+}
+
+static void APFudaiDiag(BOOL foundJoin, BOOL foundEntry) {
+    static NSTimeInterval last = 0;
+    NSTimeInterval now = CACurrentMediaTime();
+    if (now - last < 10.0) return;
+    last = now;
+    NSArray<UIWindow *> *wins = APAllWindows();
+    NSMutableSet<NSString *> *lotteryClasses = [NSMutableSet set];
+    NSMutableOrderedSet<NSString *> *texts = [NSMutableOrderedSet orderedSet];
+    for (UIWindow *win in wins) {
+        APFudaiWalk(win, ^(UIView *v, BOOL *stop) {
+            NSString *cn = NSStringFromClass([v class]);
+            if ([cn rangeOfString:@"Lottery" options:NSCaseInsensitiveSearch].location != NSNotFound ||
+                [cn rangeOfString:@"Floating" options:NSCaseInsensitiveSearch].location != NSNotFound ||
+                [cn rangeOfString:@"Chest" options:NSCaseInsensitiveSearch].location != NSNotFound)
+                [lotteryClasses addObject:cn];
+            NSString *t = APFudaiText(v);
+            if (t.length && t.length < 20 && ([t containsString:APU8S(kU8_Bag)] ||
+                [t containsString:APU8S(kU8_FollowClaim)] || [t containsString:APU8S(kU8_Claim)]))
+                [texts addObject:t];
+        });
+    }
+    NSMutableArray<NSString *> *winDesc = [NSMutableArray array];
+    for (UIWindow *w in wins) [winDesc addObject:NSStringFromClass([w class])];
+    NSMutableArray<NSString *> *subs = [NSMutableArray array];
+    UIWindow *w0 = wins.firstObject;
+    for (UIView *sv in w0.subviews) {
+        NSString *cn = NSStringFromClass([sv class]);
+        [subs addObject:cn.length ? cn : @"?"];
+        if (subs.count >= 8) break;
+    }
+    APLog(@"fudai-diag: wins=%ld[%@] top=%@ subviews=[%@] visited=%ld join=%d entry=%d lotteryClasses=[%@] texts=[%@]",
+          (long)wins.count, [winDesc componentsJoinedByString:@","],
+          NSStringFromClass([APTopVC() class]), [subs componentsJoinedByString:@","],
+          (long)gFudaiWalkLastCount, foundJoin, foundEntry,
+          [[lotteryClasses allObjects] componentsJoinedByString:@","],
+          [[texts array] componentsJoinedByString:@"|"]);
+}
+
+static void APFudaiTick(void) {
+    static NSTimeInterval lastEntryTap = 0;
+    static NSTimeInterval lastJoinTap = 0;
+    static NSInteger entryTaps = 0;
+    static UIView *lastEntry = nil;
+    static NSTimeInterval lastScan = 0;
+
+    if ([UIApplication sharedApplication].applicationState != UIApplicationStateActive) return;
+    NSTimeInterval scanNow = CACurrentMediaTime();
+    if (scanNow - lastScan < 1.0) return;
+    lastScan = scanNow;
+
+    UIView *join = APFudaiFindJoin();
+    if (join) {
+        entryTaps = 0;
+        if (lastJoinTap > 0 && CACurrentMediaTime() - lastJoinTap < 8.0) return;
+        lastJoinTap = CACurrentMediaTime();
+        NSString *t = APFudaiText(join);
+        BOOL ok = APTapView(join);
+        APLog(@"fudai: tap join %@ text=%@ ok=%d",
+              NSStringFromClass([join class]), t.length ? t : @"-", ok);
+        return;
+    }
+
+    UIView *entry = APFudaiFindEntry();
+    APFudaiDumpRuntime();
+    APFudaiDumpClassInfo();
+    APFudaiDumpProtocols();
+    APFudaiDiag(NO, entry != nil);
+    APFudaiDumpTree();
+    APFudaiDumpA11y();
+    if (!entry) { entryTaps = 0; lastEntry = nil; return; }
+    if (entry != lastEntry) { entryTaps = 0; lastEntry = entry; }
+    if (entryTaps >= 3) return;
+    if (lastEntryTap > 0 && CACurrentMediaTime() - lastEntryTap < 8.0) return;
+    lastEntryTap = CACurrentMediaTime();
+    entryTaps++;
+    BOOL ok = APTapView(entry);
+    APLog(@"fudai: tap entry #%ld %@ ok=%d", (long)entryTaps, NSStringFromClass([entry class]), ok);
+}
+
+#pragma mark - 时间轮询（不依赖任何通知）
+
+static id APFindPlayerInstance(void) {
+    if (!gPlayerClass) return nil;
+    __block id found = nil;
+    APWalkVC(APTopVC(), ^(UIViewController *vc) {
+        if (!found && [vc isKindOfClass:gPlayerClass]) found = vc;
+    });
+    // 视图树里找不到时，沿 responder 链从信息流滚动视图往上找
+    if (!found) {
+        UIScrollView *sv = APFindFeedScrollView();
+        id r = sv;
+        int depth = 0;
+        while (r && depth++ < 20) {
+            if ([r isKindOfClass:gPlayerClass]) { found = r; break; }
+            r = [r nextResponder];
+        }
+    }
+    return found;
+}
+
+static void APPoll(void) {
+    @autoreleasepool {
+        static BOOL warned = NO;
+        id player = APFindPlayerInstance();
+        if (!player) {
+            if (!warned && gPlayerClass) { APLog(@"poll: player class known but no instance"); warned = YES; }
+            return;
+        }
+        double (*cpt)(id, SEL) = (double (*)(id, SEL))[player methodForSelector:NSSelectorFromString(@"currentPlaybackTime")];
+        double (*dur)(id, SEL) = (double (*)(id, SEL))[player methodForSelector:NSSelectorFromString(@"duration")];
+        if (!cpt || !dur) return;
+        double cur = cpt(player, NSSelectorFromString(@"currentPlaybackTime"));
+        double d = dur(player, NSSelectorFromString(@"duration"));
+        if (d <= 0.5 || d > 7200) return;
+
+        static double lastCur = -1;
+        static int stallTicks = 0;
+        if (cur >= d - 0.35) {
+            stallTicks++;
+            if (stallTicks == 4) {   // 0.5s * 4 = 2s 贴尾
+                APLog(@"poll: reached end cur=%.2f dur=%.2f", cur, d);
+                APOnFinish(@"poll-end");
+            }
+        } else if (fabs(cur - lastCur) < 0.01) {
+            stallTicks = 0;
+        } else {
+            stallTicks = 0;
+        }
+        lastCur = cur;
+    }
+}
+
+#pragma mark - 启动
+
+__attribute__((constructor)) static void DYYYAPFixInit(void) {
+    NSString *tmp = NSTemporaryDirectory();
+    gLogPath = [tmp stringByAppendingPathComponent:@"DYYYAPFix.log"];
+    gDumpPath = [tmp stringByAppendingPathComponent:@"DYYYAPFix-dump.txt"];
+    gOrigIMPs = [NSMutableDictionary dictionary];
+    gHooked = [NSMutableSet set];
+    gSeenNotifs = [NSMutableSet set];
+    gNotifOrder = [NSMutableArray array];
+    gLock = [[NSLock alloc] init];
+
+    NSString *app = [[NSBundle mainBundle] bundleIdentifier];
+    APLog(@"==== DYYYAPFix v3.14 boot app=%@ ====", app);
+    if (![app isEqualToString:@"com.ss.iphone.ugc.Aweme"]) return;
+
+    APScanAll("ctor");
+    // 注意：通知嗅探、播放器探测、轮询计时器都不能放在 ctor 里。
+    // ctor 阶段 dyld 还在跑镜像初始化，此时调用 class_getInstanceMethod
+    // 会触发类的 +initialize / 方法决议，直接崩在启动阶段（v1.3 教训）。
+    // 统一延到第一次主队列回调，那时 App 已起来。
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.5 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+                     APInstallNotifSniffer();
+                     APScanAll("late-ctor");
+
+                     [[NSNotificationCenter defaultCenter]
+                         addObserverForName:AVPlayerItemDidPlayToEndTimeNotification
+                                     object:nil
+                                      queue:[NSOperationQueue mainQueue]
+                                 usingBlock:^(NSNotification *n) {
+                                   APOnFinish(@"avplayer");
+                                 }];
+                     APLog(@"avplayer observer installed");
+
+                     gTimer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_get_main_queue());
+                     dispatch_source_set_timer(gTimer,
+                                               dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.5 * NSEC_PER_SEC)),
+                                               (uint64_t)(0.5 * NSEC_PER_SEC), (uint64_t)(0.1 * NSEC_PER_SEC));
+                     dispatch_source_set_event_handler(gTimer, ^{
+                       @autoreleasepool {
+                         APPoll();
+                         APLiveTick();
+                         APFudaiTick();
+                       }
+                     });
+                     dispatch_resume(gTimer);
+                     APLog(@"poll timer started (live limit %.0fs)", APLiveLimitSeconds());
+
+                     // 自检：启动 1.5s 后确认 tick 真的在跑
+                     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.5 * NSEC_PER_SEC)),
+                                    dispatch_get_main_queue(), ^{
+                                      APLog(@"tick selfcheck: ticks=%ld sv=%@",
+                                            (long)gTickCount,
+                                            APFindFeedScrollView() ? NSStringFromClass([APFindFeedScrollView() class]) : @"nil");
+                                    });
+                   });
+
+    NSArray *delays = @[@3.0, @8.0, @20.0, @45.0];
+    for (NSNumber *nd in delays) {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(nd.doubleValue * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{ APScanAll("timer"); });
+    }
+}
