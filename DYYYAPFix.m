@@ -1,4 +1,4 @@
-// DYYYAPFix v3.21 — 抖音 41.4「自动播放下一条」修复
+// DYYYAPFix v3.22 — 抖音 41.4「自动播放下一条」修复
 //
 // v1.2 的经验：15 个开关全部 hook 成功，但一条 advance 都没有 —— 抖音用的是
 // 自研 TTVideoEngine + TTMetalView 渲染，不走 AVPlayerLayer，所以
@@ -899,6 +899,20 @@ static BOOL APLotteryItemClick(void) {
     if (![frag respondsToSelector:sel]) return NO;
     ((void (*)(id, SEL))objc_msgSend)(frag, sel);
     APLog(@"lottery: called lotteryItemClick");
+    // shortTouchitem 为 nil 时 lotteryItemClick 会提前返回；再试一次 openLotteryPage
+    @try {
+        id item = [frag valueForKey:@"shortTouchitem"];
+        if (!item && [frag respondsToSelector:NSSelectorFromString(@"openLotteryPage")]) {
+            ((void (*)(id, SEL))objc_msgSend)(frag, NSSelectorFromString(@"openLotteryPage"));
+            APLog(@"lottery: called openLotteryPage fallback");
+        }
+        id store = [frag valueForKey:@"store"];
+        if (store) {
+            id cur = nil;
+            @try { cur = [store valueForKey:@"currentLottery"]; } @catch (NSException *e) {}
+            APLog(@"lottery store: currentLottery=%@", cur ? NSStringFromClass([cur class]) : @"nil");
+        }
+    } @catch (NSException *e) { APLog(@"lottery fallback err=%@", e.name); }
     return YES;
 }
 
@@ -1449,6 +1463,10 @@ static void APFudaiDiag(BOOL foundJoin, BOOL foundEntry) {
     UIWindow *w0 = wins.firstObject;
     for (UIView *sv in w0.subviews) {
         NSString *cn = NSStringFromClass([sv class]);
+        if ([sv isKindOfClass:[UILabel class]]) {
+            UILabel *l = (UILabel *)sv;
+            cn = [NSString stringWithFormat:@"UILabel(%@)", l.text.length ? l.text : @"-"];
+        }
         [subs addObject:cn.length ? cn : @"?"];
         if (subs.count >= 8) break;
     }
@@ -1597,7 +1615,7 @@ __attribute__((constructor)) static void DYYYAPFixInit(void) {
     gLock = [[NSLock alloc] init];
 
     NSString *app = [[NSBundle mainBundle] bundleIdentifier];
-    APLog(@"==== DYYYAPFix v3.21 boot app=%@ ====", app);
+    APLog(@"==== DYYYAPFix v3.22 boot app=%@ ====", app);
     if (![app isEqualToString:@"com.ss.iphone.ugc.Aweme"]) return;
 
     APScanAll("ctor");
