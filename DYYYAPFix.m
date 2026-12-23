@@ -1059,8 +1059,9 @@ static BOOL APShortTouchClick(UIView *view) {
                 @try {
                     NSArray *k2 = @[@"anchorId", @"anchorUserId", @"anchorUid", @"ownerUserId", @"ownerId", @"anchorOpenId", @"openId"];
                     for (NSString *k in k2) {
-                        if ([rs3 respondsToSelector:NSSelectorFromString(k)]) {
-                            id v = [rs3 performSelector:NSSelectorFromString(k)];
+                        SEL sk = NSSelectorFromString(k);
+                        if ([rs3 respondsToSelector:sk]) {
+                            id v = ((id (*)(id, SEL))objc_msgSend)(rs3, sk);
                             APLog(@"roomService.%@=%@", k, v);
                         }
                     }
