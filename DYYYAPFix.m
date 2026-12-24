@@ -1,4 +1,4 @@
-// DYYYAPFix v3.68 — 抖音 41.4「自动播放下一条」修复
+// DYYYAPFix v3.69 — 抖音 41.4「自动播放下一条」修复
 //
 // v1.2 的经验：15 个开关全部 hook 成功，但一条 advance 都没有 —— 抖音用的是
 // 自研 TTVideoEngine + TTMetalView 渲染，不走 AVPlayerLayer，所以
@@ -1763,7 +1763,8 @@ static void APFudaiMuteForDraw(void) {
     NSMutableArray *liveObjs = [NSMutableArray array];
     {
         NSArray<NSString *> *pats = @[@"LiveStreamPlayer", @"LivePlayer", @"StreamPlayer", @"LivePlayerController",
-                                      @"AudioPlayer", @"TTVideoEngine", @"AVPlayer"];
+                                      @"AudioPlayer", @"TTVideoEngine", @"AVPlayer",
+                                      @"TTAVPlayer", @"Player", @"Audio"];
         NSMutableSet *seen = [NSMutableSet set];
         for (UIWindow *w in APAllWindows()) APFudaiCollectPatterns(w, 0, seen, pats, liveObjs);
         APFudaiCollectPatterns(APTopVC(), 0, seen, pats, liveObjs);
@@ -1798,6 +1799,8 @@ static void APFudaiMuteForDraw(void) {
             if (hasVol) [obj setValue:@(0.0f) forKey:@"volume"];
             if (u) [obj setValue:@(0.0f) forKey:@"userSetVolume"];
             if (hasMute) [obj setValue:@YES forKey:@"muted"];
+            if (hasVol) ((void (*)(id, SEL, float))objc_msgSend)(obj, sv, 0.0f);
+            if (hasMute) ((void (*)(id, SEL, BOOL))objc_msgSend)(obj, NSSelectorFromString(@"setMuted:"), YES);
             id after = nil;
             @try { after = [obj valueForKey:@"volume"]; } @catch (NSException *e) {}
             APLog(@"fudai: mute %@ vol %@ -> %@ user=%@ mutedBefore=%@",
@@ -1812,6 +1815,14 @@ static void APFudaiMuteForDraw(void) {
         NSError *ae = nil;
         BOOL ok = [sess setActive:NO withOptions:AVAudioSessionSetActiveOptionNotifyOthersOnDeactivation error:&ae];
         APLog(@"fudai: audio session deactivate=%d err=%@", ok, ae.localizedDescription ?: @"-");
+        if (!ok) {
+            NSError *ae2 = nil;
+            BOOL on = [sess setActive:YES withOptions:0 error:&ae2];
+            APLog(@"fudai: audio session force-activate=%d err=%@", on, ae2.localizedDescription ?: @"-");
+            NSError *ae3 = nil;
+            BOOL ok2 = [sess setActive:NO withOptions:AVAudioSessionSetActiveOptionNotifyOthersOnDeactivation error:&ae3];
+            APLog(@"fudai: audio session deactivate retry=%d err=%@", ok2, ae3.localizedDescription ?: @"-");
+        }
     } @catch (NSException *e) { APLog(@"fudai: audio session deactivate exc=%@", e.name); }
 }
 
@@ -2836,7 +2847,7 @@ __attribute__((constructor)) static void DYYYAPFixInit(void) {
     gLock = [[NSLock alloc] init];
 
     NSString *app = [[NSBundle mainBundle] bundleIdentifier];
-    APLog(@"==== DYYYAPFix v3.68 boot app=%@ ====", app);
+    APLog(@"==== DYYYAPFix v3.69 boot app=%@ ====", app);
     if (![app isEqualToString:@"com.ss.iphone.ugc.Aweme"]) return;
 
     APScanAll("ctor");
