@@ -1,4 +1,4 @@
-// DYYYAPFix v4.15 — 抖音 41.4「自动播放下一条」修复
+// DYYYAPFix v4.16 — 抖音 41.4「自动播放下一条」修复
 //
 // v1.2 的经验：15 个开关全部 hook 成功，但一条 advance 都没有 —— 抖音用的是
 // 自研 TTVideoEngine + TTMetalView 渲染，不走 AVPlayerLayer，所以
@@ -2961,6 +2961,39 @@ static BOOL APFudaiHandleBuiltinMuteTap(void) {
     return YES;
 }
 
+// v4.16: 直接调用抖音自带开关的回调 switchMuteAweme:(BOOL)，绕开 UI
+static id gBuiltinMuteVM = nil;
+static id APFudaiGetBuiltinMuteVM(void) {
+    if (gBuiltinMuteVM) return gBuiltinMuteVM;
+    Class c = NSClassFromString(@"AWEVideoPlaySettingViewModel");
+    if (!c) return nil;
+    id vm = nil;
+    @try { vm = [[c alloc] init]; } @catch (NSException *e) {}
+    if (!vm) return nil;
+    @try {
+        SEL vdl = NSSelectorFromString(@"viewDidLoad");
+        if ([vm respondsToSelector:vdl]) ((void (*)(id, SEL))objc_msgSend)(vm, vdl);
+    } @catch (NSException *e) { APLog(@"fudai: VM viewDidLoad err %@", e.name); }
+    gBuiltinMuteVM = vm;
+    NSUInteger nsec = 0;
+    @try { id arr = [vm valueForKey:@"sectionDataArray"]; if ([arr respondsToSelector:@selector(count)]) nsec = (NSUInteger)[(id)arr count]; } @catch (NSException *e) {}
+    APLog(@"fudai: builtin mute VM created=%@ sections=%lu", NSStringFromClass([vm class]), (unsigned long)nsec);
+    return vm;
+}
+static BOOL APFudaiSetBuiltinMute(BOOL on) {
+    id vm = APFudaiGetBuiltinMuteVM();
+    if (!vm) { APLog(@"fudai: no AWEVideoPlaySettingViewModel"); return NO; }
+    SEL s = NSSelectorFromString(@"switchMuteAweme:");
+    if (![vm respondsToSelector:s]) { APLog(@"fudai: VM has no switchMuteAweme:"); return NO; }
+    @try {
+        ((void (*)(id, SEL, BOOL))objc_msgSend)(vm, s, on);
+        gBuiltinMuteOn = on;
+        APLog(@"fudai: called switchMuteAweme:%d", (int)on);
+        return YES;
+    } @catch (NSException *e) { APLog(@"fudai: switchMuteAweme exception %@", e.name); }
+    return NO;
+}
+
 static UIWindow *gFudaiToggleWin = nil;
 static UIButton *gFudaiToggleBtn = nil;
 static UIButton *gFudaiMuteBtn = nil;
@@ -2993,9 +3026,9 @@ static void APFudaiRefreshToggleUI(void) {
     APLog(@"fudai: auto toggled=%d", on);
 }
 - (void)onMuteTap {
-    if (APFudaiHandleBuiltinMuteTap()) {
+    if (APFudaiSetBuiltinMute(!gBuiltinMuteOn)) {
         APFudaiRefreshToggleUI();
-        APLog(@"fudai: mute button routed to builtin setting switch on=%d", (int)gBuiltinMuteOn);
+        APLog(@"fudai: mute button -> switchMuteAweme:%d", (int)gBuiltinMuteOn);
         return;
     }
     if (gFudaiVolumeMuted) {
@@ -4190,7 +4223,7 @@ __attribute__((constructor)) static void DYYYAPFixInit(void) {
     gLock = [[NSLock alloc] init];
 
     NSString *app = [[NSBundle mainBundle] bundleIdentifier];
-    APLog(@"==== DYYYAPFix v4.15 boot app=%@ ====", app);
+    APLog(@"==== DYYYAPFix v4.16 boot app=%@ ====", app);
     if (![app isEqualToString:@"com.ss.iphone.ugc.Aweme"]) return;
 
     APScanAll("ctor");
