@@ -44,6 +44,7 @@ static BOOL gFudaiTenWarned;
 static NSInteger gFudaiEntryTaps;
 static NSString *gFudaiDrawId;
 static void APFudaiRestoreVolume(void);
+static void APFudaiDumpVisibleTexts(BOOL force);
 static void APInstallEngineHook(void);
 static void APFudaiInstallAudioHooks(void);
 static void APFudaiCollectNested(id root, int depth, NSMutableSet *seen, NSMutableArray *out);
