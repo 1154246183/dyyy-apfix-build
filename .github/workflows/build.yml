@@ -40,11 +40,9 @@ jobs:
 
       - name: Sign dylib
         run: |
-          LDID=$(command -v ldid || true)
-          if [ -z "$LDID" ]; then LDID=$(find "$GITHUB_WORKSPACE/theos" "$THEOS" -maxdepth 3 -name ldid -type f 2>/dev/null | head -n 1); fi
-          if [ -z "$LDID" ]; then echo "ldid not found"; exit 1; fi
-          echo "ldid: $LDID"
-          "$LDID" -S ./DYYYAPFix.dylib
+          curl -fsSL -o /tmp/ldid https://github.com/ProcursusTeam/ldid/releases/download/v2.1.5-procursus8/ldid_linux_x86_64
+          chmod +x /tmp/ldid
+          /tmp/ldid -S ./DYYYAPFix.dylib
           ls -la ./DYYYAPFix.dylib
           md5sum ./DYYYAPFix.dylib
 
