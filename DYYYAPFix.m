@@ -1,4 +1,4 @@
-// DYYYAPFix v3.77 — 抖音 41.4「自动播放下一条」修复
+// DYYYAPFix v3.78 — 抖音 41.4「自动播放下一条」修复
 //
 // v1.2 的经验：15 个开关全部 hook 成功，但一条 advance 都没有 —— 抖音用的是
 // 自研 TTVideoEngine + TTMetalView 渲染，不走 AVPlayerLayer，所以
@@ -1941,12 +1941,6 @@ static void APFudaiMuteForDraw(void) {
     if (!gMuteTargets.count) { lastFail = CACurrentMediaTime(); APLog(@"fudai: mute no engine captured=%ld", (long)engines.count); return; }
     gFudaiVolumeMuted = YES;
     APLog(@"fudai: app audio muted targets=%ld", (long)gMuteTargets.count);
-    @try {
-        AVAudioSession *sess = [AVAudioSession sharedInstance];
-        NSError *ae = nil;
-        BOOL ok = [sess setActive:NO withOptions:AVAudioSessionSetActiveOptionNotifyOthersOnDeactivation error:&ae];
-        APLog(@"fudai: audio session deactivate=%d err=%@", ok, ae.localizedDescription ?: @"-");
-    } @catch (NSException *e) { APLog(@"fudai: audio session deactivate exc=%@", e.name); }
 }
 
 static void APFudaiRestoreVolume(void) {
@@ -1960,12 +1954,6 @@ static void APFudaiRestoreVolume(void) {
         NSNumber *u = d[@"userVol"];
         if (u) { @try { [obj setValue:u forKey:@"userSetVolume"]; } @catch (NSException *e) {} }
     }
-    @try {
-        AVAudioSession *sess = [AVAudioSession sharedInstance];
-        NSError *ae = nil;
-        BOOL ok = [sess setActive:YES withOptions:0 error:&ae];
-        APLog(@"fudai: audio session activate=%d err=%@", ok, ae.localizedDescription ?: @"-");
-    } @catch (NSException *e) { APLog(@"fudai: audio session activate exc=%@", e.name); }
     gFudaiVolumeMuted = NO;
     APLog(@"fudai: app audio restored targets=%ld", (long)gMuteTargets.count);
 }
@@ -2078,21 +2066,6 @@ static void APFudaiTimerTick(void) {
     BOOL active = ([UIApplication sharedApplication].applicationState == UIApplicationStateActive);
     if (gFudaiVolumeMuted && left <= 10.0) {
         APFudaiRestoreVolume();
-    }
-    if (gFudaiVolumeMuted && left > 10.0) {
-        for (NSDictionary *d in gMuteTargets) {
-            id o = d[@"obj"];
-            @try { [o setValue:@(0.0f) forKey:@"volume"]; } @catch (NSException *e) {}
-        }
-        static NSTimeInterval lastSessLog = 0;
-        if (CACurrentMediaTime() - lastSessLog > 2.0) {
-            lastSessLog = CACurrentMediaTime();
-            AVAudioSession *ss = [AVAudioSession sharedInstance];
-            APLog(@"fudai: mute session cat=%@", ss.category);
-            NSError *e = nil;
-            BOOL ok = [ss setActive:NO withOptions:AVAudioSessionSetActiveOptionNotifyOthersOnDeactivation error:&e];
-            APLog(@"fudai: re-deactivate=%d err=%@", ok, e.localizedDescription ?: @"-");
-        }
     }
     if (!gFudaiTenWarned && left <= 10.0 && left > -2.0) {
         gFudaiTenWarned = YES;
@@ -3065,7 +3038,7 @@ __attribute__((constructor)) static void DYYYAPFixInit(void) {
     gLock = [[NSLock alloc] init];
 
     NSString *app = [[NSBundle mainBundle] bundleIdentifier];
-    APLog(@"==== DYYYAPFix v3.77 boot app=%@ ====", app);
+    APLog(@"==== DYYYAPFix v3.78 boot app=%@ ====", app);
     if (![app isEqualToString:@"com.ss.iphone.ugc.Aweme"]) return;
 
     APScanAll("ctor");
