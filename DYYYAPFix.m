@@ -1,4 +1,4 @@
-// DYYYAPFix v3.83 — 抖音 41.4「自动播放下一条」修复
+// DYYYAPFix v3.84 — 抖音 41.4「自动播放下一条」修复
 //
 // v1.2 的经验：15 个开关全部 hook 成功，但一条 advance 都没有 —— 抖音用的是
 // 自研 TTVideoEngine + TTMetalView 渲染，不走 AVPlayerLayer，所以
@@ -1944,6 +1944,7 @@ static int gAUUnitCount = 0;
 static OSStatus (*gOrigAudioComponentInstanceNew)(AudioComponent, AudioComponentInstance *) = NULL;
 static OSStatus (*gOrigAudioOutputUnitStart)(AudioUnit) = NULL;
 static OSStatus (*gOrigAudioOutputUnitStop)(AudioUnit) = NULL;
+static OSStatus (*gOrigAudioComponentInstanceDispose)(AudioComponentInstance) = NULL;
 
 static void APFudaiRegisterUnit(AudioUnit u) {
     if (!u) return;
@@ -1967,6 +1968,22 @@ static OSStatus APFudaiAUStop(AudioUnit u) {
     APFudaiRegisterUnit(u);
     return gOrigAudioOutputUnitStop ? gOrigAudioOutputUnitStop(u) : -1;
 }
+static void APFudaiUnregisterUnit(AudioUnit u) {
+    if (!u) return;
+    for (int i = 0; i < gAUUnitCount; i++) {
+        if (gAUUnits[i] != u) continue;
+        gAUUnits[i] = gAUUnits[gAUUnitCount - 1];
+        gAUUnitCount--;
+        i--;
+    }
+    for (int i = 0; i < gRendCount; i++) {
+        if (gRendEntries[i].unit == u) { gRendEntries[i].unit = NULL; gRendEntries[i].proc = NULL; gRendEntries[i].refCon = NULL; }
+    }
+}
+static OSStatus APFudaiAUDispose(AudioComponentInstance inst) {
+    APFudaiUnregisterUnit((AudioUnit)inst);
+    return gOrigAudioComponentInstanceDispose ? gOrigAudioComponentInstanceDispose(inst) : -1;
+}
 static void APFudaiStopAllUnits(void) {
     for (int i = 0; i < gRendCount; i++) if (gRendEntries[i].unit) APFudaiRegisterUnit(gRendEntries[i].unit);
     for (int i = 0; i < gAUUnitCount; i++) {
@@ -1979,15 +1996,16 @@ static void APFudaiInstallAudioHooks(void) {
     static BOOL done = NO;
     if (done) return;
     done = YES;
-    struct rebinding rb[6] = {
+    struct rebinding rb[7] = {
         {"AudioUnitRender", (void *)APFudaiAURender, (void **)&gOrigAURender},
         {"AudioQueueEnqueueBuffer", (void *)APFudaiAQEnqueue, (void **)&gOrigAQEnqueue},
         {"AudioUnitSetProperty", (void *)APFudaiAUSetProperty, (void **)&gOrigAUSetProperty},
         {"AudioComponentInstanceNew", (void *)APFudaiAUInstanceNew, (void **)&gOrigAudioComponentInstanceNew},
         {"AudioOutputUnitStart", (void *)APFudaiAUStart, (void **)&gOrigAudioOutputUnitStart},
         {"AudioOutputUnitStop", (void *)APFudaiAUStop, (void **)&gOrigAudioOutputUnitStop},
+        {"AudioComponentInstanceDispose", (void *)APFudaiAUDispose, (void **)&gOrigAudioComponentInstanceDispose},
     };
-    int rc = rebind_symbols(rb, 6);
+    int rc = rebind_symbols(rb, 7);
     APLog(@"fudai: audio hooks install rc=%d au=%d aq=%d ac=%d start=%d stop=%d", rc, gOrigAURender != NULL, gOrigAQEnqueue != NULL,
           gOrigAudioComponentInstanceNew != NULL, gOrigAudioOutputUnitStart != NULL, gOrigAudioOutputUnitStop != NULL);
 }
@@ -3166,7 +3184,7 @@ __attribute__((constructor)) static void DYYYAPFixInit(void) {
     gLock = [[NSLock alloc] init];
 
     NSString *app = [[NSBundle mainBundle] bundleIdentifier];
-    APLog(@"==== DYYYAPFix v3.83 boot app=%@ ====", app);
+    APLog(@"==== DYYYAPFix v3.84 boot app=%@ ====", app);
     if (![app isEqualToString:@"com.ss.iphone.ugc.Aweme"]) return;
 
     APScanAll("ctor");
