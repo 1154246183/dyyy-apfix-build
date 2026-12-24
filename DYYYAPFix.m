@@ -1814,7 +1814,7 @@ static NSArray *APHeapScanPlayers(void) {
     return found;
 }
 
-static void APFudaiMuteForDraw(void) {static void APFudaiMuteForDraw(void) {
+static void APFudaiMuteForDraw(void) {
     if (gFudaiVolumeMuted) return;
     static NSTimeInterval lastFail = 0;
     if (lastFail > 0 && CACurrentMediaTime() - lastFail < 2.0) return;
