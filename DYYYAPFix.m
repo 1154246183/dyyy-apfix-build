@@ -1,4 +1,4 @@
-// DYYYAPFix v4.04 — 抖音 41.4「自动播放下一条」修复
+// DYYYAPFix v4.05 — 抖音 41.4「自动播放下一条」修复
 //
 // v1.2 的经验：15 个开关全部 hook 成功，但一条 advance 都没有 —— 抖音用的是
 // 自研 TTVideoEngine + TTMetalView 渲染，不走 AVPlayerLayer，所以
@@ -2218,37 +2218,6 @@ static OSStatus APFudaiAUInit(AudioUnit u) {
     return gOrigAUInit ? gOrigAUInit(u) : -1;
 }
 
-// v4.04: 扫描 live/player/stream/audio 类里带 mute/volume 的方法，找直播自带的静音接口
-static BOOL gMuteMethodScanDone = NO;
-static void APFudaiDumpMuteMethods(void) {
-    if (gMuteMethodScanDone) return;
-    gMuteMethodScanDone = YES;
-    int n = objc_getClassList(NULL, 0);
-    if (n <= 0 || n > 400000) return;
-    __unsafe_unretained Class *list = (__unsafe_unretained Class *)malloc(sizeof(Class) * (size_t)n);
-    if (!list) return;
-    int got = objc_getClassList(list, n);
-    NSMutableArray<NSString *> *hits = [NSMutableArray array];
-    for (int i = 0; i < got && hits.count < 120; i++) {
-        Class c = list[i];
-        const char *nm = class_getName(c);
-        if (!nm) continue;
-        if (!(strstr(nm, "Live") || strstr(nm, "Player") || strstr(nm, "Stream") || strstr(nm, "Audio") || strstr(nm, "Room"))) continue;
-        unsigned int mn = 0;
-        Method *ml = class_copyMethodList(c, &mn);
-        for (unsigned int j = 0; j < mn && hits.count < 120; j++) {
-            NSString *sn = NSStringFromSelector(method_getName(ml[j]));
-            if ([sn rangeOfString:@"mute" options:NSCaseInsensitiveSearch].location != NSNotFound ||
-                [sn rangeOfString:@"volume" options:NSCaseInsensitiveSearch].location != NSNotFound) {
-                [hits addObject:[NSString stringWithFormat:@"%@ -%@", nm, sn]];
-            }
-        }
-        if (ml) free(ml);
-    }
-    free(list);
-    APLog(@"fudai: mute-method hits=%ld %@", (long)hits.count, [hits componentsJoinedByString:@" | "]);
-}
-
 static void APFudaiInstallAudioHooks(void) {
     static BOOL done = NO;
     if (done) return;
@@ -3911,7 +3880,7 @@ __attribute__((constructor)) static void DYYYAPFixInit(void) {
     gLock = [[NSLock alloc] init];
 
     NSString *app = [[NSBundle mainBundle] bundleIdentifier];
-    APLog(@"==== DYYYAPFix v4.04 boot app=%@ ====", app);
+    APLog(@"==== DYYYAPFix v4.05 boot app=%@ ====", app);
     if (![app isEqualToString:@"com.ss.iphone.ugc.Aweme"]) return;
 
     APScanAll("ctor");
@@ -3929,7 +3898,6 @@ __attribute__((constructor)) static void DYYYAPFixInit(void) {
                      APFudaiInstallSessionHooks();
                      APFudaiInstallAVPlayerHook();
                      APFudaiInstallAudioEngineHook();
-                     APFudaiDumpMuteMethods();
                      APFudaiInstallMutePlaybackHook();
 
                      [[NSNotificationCenter defaultCenter]
