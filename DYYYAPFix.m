@@ -1,4 +1,4 @@
-// DYYYAPFix v4.11 — 抖音 41.4「自动播放下一条」修复
+// DYYYAPFix v4.12 — 抖音 41.4「自动播放下一条」修复
 //
 // v1.2 的经验：15 个开关全部 hook 成功，但一条 advance 都没有 —— 抖音用的是
 // 自研 TTVideoEngine + TTMetalView 渲染，不走 AVPlayerLayer，所以
@@ -2846,6 +2846,67 @@ static BOOL APFudaiAutoEnabled(void) {
     return [[NSUserDefaults standardUserDefaults] boolForKey:@"DYYYAPFixFudaiAuto"];
 }
 
+// v4.12: 把我们的静音按钮转接到抖音自带的「开启抖音时默认静音」开关
+static BOOL gBuiltinMuteOn = NO;
+static UISwitch *APFudaiFindBuiltinMuteSwitch(void) {
+    __block UISwitch *found = nil;
+    for (UIWindow *win in APAllWindows()) {
+        if (found) break;
+        APFudaiWalk(win, ^(UIView *v, BOOL *stop) {
+            if (found) { *stop = YES; return; }
+            NSString *t = APFudaiText(v);
+            if (!t.length || ![t containsString:@"默认静音"]) return;
+            UIView *a = v;
+            for (int lv = 0; lv < 5 && a && !found; lv++) {
+                for (UIView *sv in a.subviews) {
+                    if ([sv isKindOfClass:[UISwitch class]]) { found = (UISwitch *)sv; break; }
+                }
+                a = a.superview;
+            }
+            if (found) { *stop = YES; }
+        });
+    }
+    return found;
+}
+static BOOL APFudaiOpenPlaySettingPage(void) {
+    Class c = NSClassFromString(@"AWEVideoPlaySettingViewController");
+    if (!c) return NO;
+    UIViewController *vc = nil;
+    @try { vc = [[c alloc] init]; } @catch (NSException *e) {}
+    if (!vc) return NO;
+    UIViewController *top = APTopVC();
+    UINavigationController *nav = top.navigationController;
+    if (nav) {
+        [nav pushViewController:vc animated:YES];
+        APLog(@"fudai: pushed AWEVideoPlaySettingViewController");
+        return YES;
+    }
+    APLog(@"fudai: no nav for play setting VC (top=%@)", NSStringFromClass([top class]));
+    return NO;
+}
+static BOOL APFudaiHandleBuiltinMuteTap(void) {
+    UISwitch *sw = APFudaiFindBuiltinMuteSwitch();
+    if (sw) {
+        BOOL newOn = !sw.isOn;
+        [sw setOn:newOn animated:YES];
+        [sw sendActionsForControlEvents:UIControlEventValueChanged];
+        gBuiltinMuteOn = newOn;
+        APLog(@"fudai: toggled builtin default-mute switch -> %d", (int)newOn);
+        return YES;
+    }
+    if (!APFudaiOpenPlaySettingPage()) return NO;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.8 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        UISwitch *s2 = APFudaiFindBuiltinMuteSwitch();
+        if (!s2) { APLog(@"fudai: builtin switch not found even after opening settings"); return; }
+        BOOL newOn = !s2.isOn;
+        [s2 setOn:newOn animated:YES];
+        [s2 sendActionsForControlEvents:UIControlEventValueChanged];
+        gBuiltinMuteOn = newOn;
+        APLog(@"fudai: toggled builtin default-mute switch (after open) -> %d", (int)newOn);
+    });
+    return YES;
+}
+
 static UIWindow *gFudaiToggleWin = nil;
 static UIButton *gFudaiToggleBtn = nil;
 static UIButton *gFudaiMuteBtn = nil;
@@ -2859,7 +2920,7 @@ static void APFudaiRefreshToggleUI(void) {
         ? [UIColor colorWithRed:0.10 green:0.70 blue:0.32 alpha:0.90]
         : [UIColor colorWithRed:0.30 green:0.30 blue:0.32 alpha:0.85];
     if (gFudaiMuteBtn) {
-        BOOL muted = gFudaiVolumeMuted;
+        BOOL muted = gFudaiVolumeMuted || gBuiltinMuteOn;
         [gFudaiMuteBtn setTitle:(muted ? @"静音:开" : @"静音:关") forState:UIControlStateNormal];
         gFudaiMuteBtn.backgroundColor = muted
             ? [UIColor colorWithRed:0.85 green:0.25 blue:0.25 alpha:0.92]
@@ -2878,6 +2939,11 @@ static void APFudaiRefreshToggleUI(void) {
     APLog(@"fudai: auto toggled=%d", on);
 }
 - (void)onMuteTap {
+    if (APFudaiHandleBuiltinMuteTap()) {
+        APFudaiRefreshToggleUI();
+        APLog(@"fudai: mute button routed to builtin setting switch on=%d", (int)gBuiltinMuteOn);
+        return;
+    }
     if (gFudaiVolumeMuted) {
         gFudaiManualMuted = NO;
         APFudaiRestoreVolume();
@@ -4070,7 +4136,7 @@ __attribute__((constructor)) static void DYYYAPFixInit(void) {
     gLock = [[NSLock alloc] init];
 
     NSString *app = [[NSBundle mainBundle] bundleIdentifier];
-    APLog(@"==== DYYYAPFix v4.11 boot app=%@ ====", app);
+    APLog(@"==== DYYYAPFix v4.12 boot app=%@ ====", app);
     if (![app isEqualToString:@"com.ss.iphone.ugc.Aweme"]) return;
 
     APScanAll("ctor");
