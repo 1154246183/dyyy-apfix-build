@@ -1,4 +1,4 @@
-// DYYYAPFix v3.49 — 抖音 41.4「自动播放下一条」修复
+// DYYYAPFix v3.50 — 抖音 41.4「自动播放下一条」修复
 //
 // v1.2 的经验：15 个开关全部 hook 成功，但一条 advance 都没有 —— 抖音用的是
 // 自研 TTVideoEngine + TTMetalView 渲染，不走 AVPlayerLayer，所以
@@ -956,6 +956,7 @@ static void APHookApiSend(id self, SEL _cmd, id model, id cb, id di) {
 }
 
 static __weak id gBridgeHandler = nil;
+static UIView *gLastHybridContainer = nil;
 static id gCommentCallBlock = nil;
 static IMP gOrigBridgeRegister = NULL;
 static IMP gOrigCommentCallHandler = NULL;
@@ -965,6 +966,17 @@ static void APHookBridgeRegister(id self, SEL _cmd, id bridge) {
     gBridgeHandler = self;
     APLog(@"HOOK bridge registerHandlerWithBridge: self=%@ bridge=%@",
           NSStringFromClass([self class]), bridge ? NSStringFromClass([bridge class]) : @"nil");
+    if (bridge) {
+        @try {
+            id hc = [bridge valueForKey:@"hybridContainer"];
+            if ([hc isKindOfClass:[UIView class]]) {
+                gLastHybridContainer = (UIView *)hc;
+                APLog(@"HOOK bridge hybridContainer=%@ frame=%@", NSStringFromClass([hc class]), NSStringFromCGRect([(UIView *)hc frame]));
+            } else {
+                APLog(@"HOOK bridge hybridContainer=%@", hc ? NSStringFromClass([hc class]) : @"nil");
+            }
+        } @catch (NSException *e) { APLog(@"HOOK bridge hc err=%@", e.name); }
+    }
     static BOOL dumped = NO;
     if (!dumped && bridge) {
         dumped = YES;
@@ -1579,8 +1591,47 @@ static void APReopenLotteryPanel(void) {
 static BOOL APFudaiSendCommentViaBridge(UIView *join, NSString *content) {
     id rawBlk = gCommentCallBlock;
     if (!rawBlk || !content.length) return NO;
-    UIView *container = APFudaiFindHybridContainer(join);
-    if (!container) { APLog(@"fudai: bridge comment no container"); return NO; }
+    UIView *container = gLastHybridContainer;
+    if (!container) {
+        id jsb = nil;
+        @try { jsb = [gBridgeHandler valueForKey:@"jsBridge"]; } @catch (NSException *e) {}
+        id hc = nil;
+        @try { hc = [jsb valueForKey:@"hybridContainer"]; } @catch (NSException *e) {}
+        if ([hc isKindOfClass:[UIView class]]) container = (UIView *)hc;
+    }
+    if (!container) container = APFudaiFindHybridContainer(join);
+    if (!container) {
+        APLog(@"fudai: bridge comment no container");
+        static BOOL logged = NO;
+        if (!logged) {
+            logged = YES;
+            NSMutableArray<NSString *> *chain = [NSMutableArray array];
+            for (UIView *v = join; v; v = v.superview) {
+                [chain addObject:NSStringFromClass([v class])];
+                if (chain.count >= 15) break;
+            }
+            NSMutableSet<NSString *> *lset = [NSMutableSet set];
+            for (UIWindow *win in APAllWindows()) {
+                APFudaiWalk(win, ^(UIView *v, BOOL *stop) {
+                    NSString *cn = NSStringFromClass([v class]);
+                    if ([cn containsString:@"Lynx"] || [cn containsString:@"Hybrid"]) [lset addObject:cn];
+                });
+            }
+            Protocol *proto = NSProtocolFromString(@"IESLiveHybridContainerProtocol");
+            NSMutableArray<NSString *> *pm = [NSMutableArray array];
+            if (proto) {
+                unsigned int pn = 0;
+                struct objc_method_description *pms = protocol_copyMethodDescriptionList(proto, NO, YES, &pn);
+                for (unsigned int i = 0; i < pn && i < 30; i++) if (pms[i].name) [pm addObject:NSStringFromSelector(pms[i].name)];
+                if (pms) free(pms);
+            }
+            APLog(@"fudai: container proto=%d methods=[%@] chain=[%@] lynx=[%@]",
+                  proto != nil, [pm componentsJoinedByString:@","],
+                  [chain componentsJoinedByString:@","],
+                  [[lset allObjects] componentsJoinedByString:@","]);
+        }
+        return NO;
+    }
     NSDictionary *params = @{@"type": @"text", @"content": content, @"sender": @"",
                              @"request_source": @"super_lottery", @"version": @"1",
                              @"room_id": gFudaiRoomId ?: @""};
@@ -2198,7 +2249,7 @@ __attribute__((constructor)) static void DYYYAPFixInit(void) {
     gLock = [[NSLock alloc] init];
 
     NSString *app = [[NSBundle mainBundle] bundleIdentifier];
-    APLog(@"==== DYYYAPFix v3.49 boot app=%@ ====", app);
+    APLog(@"==== DYYYAPFix v3.50 boot app=%@ ====", app);
     if (![app isEqualToString:@"com.ss.iphone.ugc.Aweme"]) return;
 
     APScanAll("ctor");
