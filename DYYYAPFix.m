@@ -1,4 +1,4 @@
-// DYYYAPFix v4.16 — 抖音 41.4「自动播放下一条」修复
+// DYYYAPFix v4.17 — 抖音 41.4「自动播放下一条」修复
 //
 // v1.2 的经验：15 个开关全部 hook 成功，但一条 advance 都没有 —— 抖音用的是
 // 自研 TTVideoEngine + TTMetalView 渲染，不走 AVPlayerLayer，所以
@@ -2345,6 +2345,7 @@ static void APFudaiDumpMuteImplMethods(void) {
     APLog(@"fudai: mute-impl dumped=%d", dumped);
 }
 
+static NSTimeInterval gLogDefaultsUntil = 0;
 static IMP gOrigUDSsetBool = NULL;
 static IMP gOrigUDSsetObj = NULL;
 static BOOL APFudaiInterestKey(NSString *key) {
@@ -2355,11 +2356,11 @@ static BOOL APFudaiInterestKey(NSString *key) {
            [l containsString:@"play_setting"];
 }
 static void APHookUDSsetBool(id self, SEL _cmd, BOOL v, id key) {
-    if (APFudaiInterestKey(key)) APLog(@"fudai: defaults setBool %@=%d", key, (int)v);
+    if (APFudaiInterestKey(key) || CACurrentMediaTime() < gLogDefaultsUntil) APLog(@"fudai: defaults setBool %@=%d", key, (int)v);
     if (gOrigUDSsetBool) ((void (*)(id, SEL, BOOL, id))gOrigUDSsetBool)(self, _cmd, v, key);
 }
 static void APHookUDSsetObj(id self, SEL _cmd, id val, id key) {
-    if (APFudaiInterestKey(key)) APLog(@"fudai: defaults setObject %@=%@", key, val);
+    if (APFudaiInterestKey(key) || CACurrentMediaTime() < gLogDefaultsUntil) APLog(@"fudai: defaults setObject %@=%@", key, val);
     if (gOrigUDSsetObj) ((void (*)(id, SEL, id, id))gOrigUDSsetObj)(self, _cmd, val, key);
 }
 static void APFudaiInstallDefaultsHooks(void) {
@@ -2985,10 +2986,18 @@ static BOOL APFudaiSetBuiltinMute(BOOL on) {
     if (!vm) { APLog(@"fudai: no AWEVideoPlaySettingViewModel"); return NO; }
     SEL s = NSSelectorFromString(@"switchMuteAweme:");
     if (![vm respondsToSelector:s]) { APLog(@"fudai: VM has no switchMuteAweme:"); return NO; }
+    gLogDefaultsUntil = CACurrentMediaTime() + 5.0;
     @try {
         ((void (*)(id, SEL, BOOL))objc_msgSend)(vm, s, on);
         gBuiltinMuteOn = on;
         APLog(@"fudai: called switchMuteAweme:%d", (int)on);
+        id arr = nil;
+        @try { arr = [vm valueForKey:@"sectionDataArray"]; } @catch (NSException *e) {}
+        if (arr) {
+            NSString *desc = [arr description];
+            if (desc.length > 1500) desc = [desc substringToIndex:1500];
+            APLog(@"fudai: sections after=%@", desc);
+        }
         return YES;
     } @catch (NSException *e) { APLog(@"fudai: switchMuteAweme exception %@", e.name); }
     return NO;
@@ -4223,7 +4232,7 @@ __attribute__((constructor)) static void DYYYAPFixInit(void) {
     gLock = [[NSLock alloc] init];
 
     NSString *app = [[NSBundle mainBundle] bundleIdentifier];
-    APLog(@"==== DYYYAPFix v4.16 boot app=%@ ====", app);
+    APLog(@"==== DYYYAPFix v4.17 boot app=%@ ====", app);
     if (![app isEqualToString:@"com.ss.iphone.ugc.Aweme"]) return;
 
     APScanAll("ctor");
