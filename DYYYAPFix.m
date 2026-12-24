@@ -1779,7 +1779,7 @@ static void APZoneEnum(task_t task, void *context, unsigned type, vm_range_t *ra
         uintptr_t isa = *(uintptr_t *)addr;
         if (isa < 0x100000) continue;
         if (!APClassContains(isa)) continue;
-        Class c = (Class)(void *)isa;
+        Class c = (__bridge Class)(void *)isa;
         if (class_isMetaClass(c)) continue;
         const char *nm = class_getName(c);
         if (!nm) continue;
@@ -1791,7 +1791,7 @@ static NSArray *APHeapScanPlayers(void) {
     NSMutableArray *found = [NSMutableArray array];
     int n = objc_getClassList(NULL, 0);
     if (n <= 0 || n > 300000) return found;
-    Class *cls = malloc(sizeof(Class) * (size_t)n);
+    __unsafe_unretained Class *cls = (__unsafe_unretained Class *)malloc(sizeof(Class) * (size_t)n);
     if (!cls) return found;
     int got = objc_getClassList(cls, n);
     for (int i = 0; i < got; i++) gHeapSortClasses[i] = (uintptr_t)cls[i];
