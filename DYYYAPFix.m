@@ -1,4 +1,4 @@
-// DYYYAPFix v4.01 — 抖音 41.4「自动播放下一条」修复
+// DYYYAPFix v4.02 — 抖音 41.4「自动播放下一条」修复
 //
 // v1.2 的经验：15 个开关全部 hook 成功，但一条 advance 都没有 —— 抖音用的是
 // 自研 TTVideoEngine + TTMetalView 渲染，不走 AVPlayerLayer，所以
@@ -2378,6 +2378,55 @@ static void APFudaiInstallMutePlaybackHook(void) {
         APLog(@"fudai: mutePlayback hook installed classes=%d", gMPClassCount);
     }
 }
+// v4.02: 单次遍历 RW 内存，按 isa 找多种音频相关类的实例（涵盖 0.5s 钩子前就创建的对象）
+static int APFudaiSweepInstances(NSArray<Class> *classes, int maxPerClass, NSMutableArray *out) {
+    uintptr_t needles[16]; Class clsArr[16]; int ncls = 0;
+    for (Class c in classes) { if (c && ncls < 16) { needles[ncls] = (uintptr_t)(__bridge void *)c; clsArr[ncls] = c; ncls++; } }
+    if (!ncls || !out) return 0;
+    mach_port_t task = mach_task_self();
+    vm_address_t addr = 0;
+    int totals[16]; for (int k = 0; k < 16; k++) totals[k] = 0;
+    int found = 0;
+    for (int iter = 0; iter < 40000; iter++) {
+        vm_address_t region = addr; vm_size_t size = 0;
+        vm_region_basic_info_data_64_t info;
+        mach_msg_type_number_t count = VM_REGION_BASIC_INFO_COUNT_64;
+        mach_port_t objname = MACH_PORT_NULL;
+        kern_return_t kr = vm_region_64(task, &region, &size, VM_REGION_BASIC_INFO_64,
+                                        (vm_region_info_t)&info, &count, &objname);
+        if (kr != KERN_SUCCESS) break;
+        addr = region + size;
+        if ((info.protection & (VM_PROT_READ | VM_PROT_WRITE)) != (VM_PROT_READ | VM_PROT_WRITE)) continue;
+        if (size > 512ull * 1024 * 1024) continue;
+        vm_size_t off = 0; uintptr_t buf[4096];
+        while (off + 8 <= size) {
+            vm_size_t chunk = size - off; if (chunk > sizeof(buf)) chunk = sizeof(buf);
+            vm_size_t got = 0;
+            kern_return_t r2 = vm_read_overwrite(task, region + off, chunk, (vm_address_t)buf, &got);
+            if (r2 == KERN_SUCCESS && got >= 8) {
+                for (size_t j = 0; j + 8 <= got; j += 8) {
+                    uintptr_t w = *(uintptr_t *)((char *)buf + j);
+                    int hit = -1;
+                    for (int k = 0; k < ncls; k++) if (w == needles[k]) { hit = k; break; }
+                    if (hit < 0) continue;
+                    if (totals[hit] >= maxPerClass) continue;
+                    id cand = (__bridge id)(void *)(uintptr_t)(region + off + j);
+                    if (object_getClass(cand) != clsArr[hit]) continue;
+                    if ([out indexOfObjectIdenticalTo:cand] == NSNotFound) {
+                        [out addObject:cand];
+                        totals[hit]++; found++;
+                    }
+                }
+            }
+            off += chunk;
+        }
+    }
+    NSMutableArray *counts = [NSMutableArray array];
+    for (int k = 0; k < ncls; k++) [counts addObject:[NSString stringWithFormat:@"%@=%d", NSStringFromClass(clsArr[k]), totals[k]]];
+    APLog(@"fudai: sweep found=%d [%@]", found, [counts componentsJoinedByString:@","]);
+    return found;
+}
+
 static void APFudaiScanForMPInstances(void) {
     if (gMPClassCount <= 0 || !gMPObjects) return;
     Class target = gMPClassRefs[0];
@@ -2497,11 +2546,34 @@ static void APFudaiMuteForDraw(void) {
     APLog(@"fudai: live-like objects=%ld [%@]", (long)liveObjs.count,
           [[clsSet allObjects] componentsJoinedByString:@","]);
 
+    NSMutableArray *swept = [NSMutableArray array];
+    {
+        NSMutableArray<Class> *scls = [NSMutableArray array];
+        for (NSString *cn in @[@"AVPlayer", @"AVAudioPlayer", @"AVSampleBufferAudioRenderer", @"AVAudioEngine",
+                               @"TTVideoEngine", @"TTAVPlayer", @"ALMOwnPlayerWrapper"]) {
+            Class sc = NSClassFromString(cn);
+            if (sc) [scls addObject:sc];
+        }
+        APFudaiSweepInstances(scls, 8, swept);
+        Class aec = NSClassFromString(@"AVAudioEngine");
+        for (id o in swept) {
+            if (aec && [o isKindOfClass:aec]) {
+                @try {
+                    id mv = nil;
+                    @try { mv = [o valueForKeyPath:@"mainMixerNode.outputVolume"]; } @catch (NSException *e) {}
+                    if (mv) [gAudioEngineVolMap setObject:mv forKey:o];
+                    [o setValue:@(0.0f) forKeyPath:@"mainMixerNode.outputVolume"];
+                } @catch (NSException *e) {}
+            }
+        }
+    }
+
     SEL sv = NSSelectorFromString(@"setVolume:");
     SEL gv = NSSelectorFromString(@"volume");
     NSMutableArray *all = [NSMutableArray arrayWithArray:engines];
     for (id p in players) if (![all containsObject:p]) [all addObject:p];
     for (id o in liveObjs) if (![all containsObject:o]) [all addObject:o];
+    for (id o in swept) if ([all indexOfObjectIdenticalTo:o] == NSNotFound) [all addObject:o];
     for (id obj in all) {
         BOOL hasVol = ([obj respondsToSelector:sv] && [obj respondsToSelector:gv]);
         BOOL hasMute = [obj respondsToSelector:NSSelectorFromString(@"setMuted:")];
@@ -3827,7 +3899,7 @@ __attribute__((constructor)) static void DYYYAPFixInit(void) {
     gLock = [[NSLock alloc] init];
 
     NSString *app = [[NSBundle mainBundle] bundleIdentifier];
-    APLog(@"==== DYYYAPFix v4.01 boot app=%@ ====", app);
+    APLog(@"==== DYYYAPFix v4.02 boot app=%@ ====", app);
     if (![app isEqualToString:@"com.ss.iphone.ugc.Aweme"]) return;
 
     APScanAll("ctor");
