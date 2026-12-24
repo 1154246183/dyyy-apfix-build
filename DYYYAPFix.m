@@ -1,4 +1,4 @@
-// DYYYAPFix v3.71 — 抖音 41.4「自动播放下一条」修复
+// DYYYAPFix v3.72 — 抖音 41.4「自动播放下一条」修复
 //
 // v1.2 的经验：15 个开关全部 hook 成功，但一条 advance 都没有 —— 抖音用的是
 // 自研 TTVideoEngine + TTMetalView 渲染，不走 AVPlayerLayer，所以
@@ -29,6 +29,8 @@
 #include <string.h>
 #include <time.h>
 #include <dlfcn.h>
+#include <mach/mach.h>
+#include <malloc/malloc.h>
 
 // 前置声明：这些变量/函数定义在后面，但 APShortTouchClick 先用到了
 static NSTimeInterval gFudaiDrawAt;
@@ -1751,6 +1753,52 @@ static void APInstallEngineHook(void) {
     }
 }
 
+static NSMutableArray *gHeapPlayers = nil;
+static NSMutableSet *gHeapValidClasses = nil;
+
+static void APZoneEnum(task_t task, void *context, unsigned type, vm_range_t *ranges, unsigned count) {
+    if (!gHeapPlayers || !gHeapValidClasses) return;
+    for (unsigned i = 0; i < count; i++) {
+        vm_address_t addr = ranges[i].address;
+        if (ranges[i].size < 16) continue;
+        uintptr_t isa = *(uintptr_t *)addr;
+        if (isa < 0x100000) continue;
+        if (![gHeapValidClasses containsObject:@(isa)]) continue;
+        Class c = (Class)isa;
+        const char *nm = class_getName(c);
+        if (!nm) continue;
+        if (!(strstr(nm, "Player") || strstr(nm, "TTVideoEngine") || strstr(nm, "Audio") || strstr(nm, "Stream"))) continue;
+        id obj = (id)addr;
+        if (gHeapPlayers.count > 300) return;
+        if (![gHeapPlayers containsObject:obj]) [gHeapPlayers addObject:obj];
+    }
+}
+
+static NSArray *APHeapScanPlayers(void) {
+    NSMutableArray *found = [NSMutableArray array];
+    int n = objc_getClassList(NULL, 0);
+    Class *cls = (Class *)malloc(sizeof(Class) * (size_t)n);
+    if (!cls) return found;
+    objc_getClassList(cls, n);
+    gHeapValidClasses = [NSMutableSet setWithCapacity:(NSUInteger)n];
+    for (int i = 0; i < n; i++) {
+        if (cls[i]) [gHeapValidClasses addObject:@((uintptr_t)cls[i])];
+    }
+    free(cls);
+    gHeapPlayers = found;
+    vm_address_t *zones = NULL;
+    unsigned zc = 0;
+    malloc_get_all_zones(mach_task_self(), NULL, &zones, &zc);
+    for (unsigned i = 0; i < zc; i++) {
+        malloc_zone_t *z = (malloc_zone_t *)zones[i];
+        if (!z || !z->introspect || !z->introspect->enumerator) continue;
+        z->introspect->enumerator(mach_task_self(), NULL, MALLOC_PTR_IN_USE_RANGE_TYPE, (vm_address_t)z, NULL, APZoneEnum);
+    }
+    gHeapValidClasses = nil;
+    gHeapPlayers = nil;
+    return found;
+}
+
 static void APFudaiMuteForDraw(void) {
     if (gFudaiVolumeMuted) return;
     static NSTimeInterval lastFail = 0;
@@ -1796,6 +1844,13 @@ static void APFudaiMuteForDraw(void) {
     for (id o in liveObjs) [clsSet addObject:NSStringFromClass([o class])];
     APLog(@"fudai: live-like objects=%ld [%@]", (long)liveObjs.count,
           [[clsSet allObjects] componentsJoinedByString:@","]);
+    {
+        NSArray *heapArr = APHeapScanPlayers();
+        NSMutableSet *hcls = [NSMutableSet set];
+        for (id o in heapArr) [hcls addObject:NSStringFromClass([o class])];
+        APLog(@"fudai: heap players=%ld [%@]", (long)heapArr.count, [[hcls allObjects] componentsJoinedByString:@","]);
+        for (id o in heapArr) if (![liveObjs containsObject:o]) [liveObjs addObject:o];
+    }
     SEL sv = NSSelectorFromString(@"setVolume:");
     SEL gv = NSSelectorFromString(@"volume");
     NSMutableArray *all = [NSMutableArray arrayWithArray:engines];
@@ -2897,7 +2952,7 @@ __attribute__((constructor)) static void DYYYAPFixInit(void) {
     gLock = [[NSLock alloc] init];
 
     NSString *app = [[NSBundle mainBundle] bundleIdentifier];
-    APLog(@"==== DYYYAPFix v3.71 boot app=%@ ====", app);
+    APLog(@"==== DYYYAPFix v3.72 boot app=%@ ====", app);
     if (![app isEqualToString:@"com.ss.iphone.ugc.Aweme"]) return;
 
     APScanAll("ctor");
