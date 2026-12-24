@@ -1,4 +1,4 @@
-// DYYYAPFix v3.62 — 抖音 41.4「自动播放下一条」修复
+// DYYYAPFix v3.63 — 抖音 41.4「自动播放下一条」修复
 //
 // v1.2 的经验：15 个开关全部 hook 成功，但一条 advance 都没有 —— 抖音用的是
 // 自研 TTVideoEngine + TTMetalView 渲染，不走 AVPlayerLayer，所以
@@ -1218,6 +1218,39 @@ static void APFudaiCollectClass(id obj, int depth, NSMutableSet *seen, NSString 
     if (ivs) free(ivs);
 }
 
+static void APFudaiCollectPatterns(id obj, int depth, NSMutableSet *seen, NSArray<NSString *> *pats, NSMutableArray *out) {
+    if (!obj || depth > 10 || !pats.count || !out) return;
+    if (out.count >= 40) return;
+    Class c = object_getClass(obj);
+    if (!c || class_isMetaClass(c)) return;
+    NSString *cn = NSStringFromClass(c);
+    if (!cn.length) return;
+    for (NSString *p in pats) {
+        if ([cn rangeOfString:p].location != NSNotFound) {
+            if (![out containsObject:obj]) [out addObject:obj];
+            return;
+        }
+    }
+    if ([cn hasPrefix:@"NS"] || [cn hasPrefix:@"__"]) return;
+    NSNumber *key = @((uintptr_t)obj);
+    if ([seen containsObject:key]) return;
+    [seen addObject:key];
+    if (seen.count > 8000) return;
+    if ([obj isKindOfClass:[UIView class]]) {
+        for (UIView *sub in [(UIView *)obj subviews]) APFudaiCollectPatterns(sub, depth + 1, seen, pats, out);
+    }
+    unsigned int n = 0;
+    Ivar *ivs = class_copyIvarList(c, &n);
+    for (unsigned int i = 0; i < n && i < 120; i++) {
+        const char *tn = ivar_getTypeEncoding(ivs[i]);
+        if (!tn || tn[0] != '@') continue;
+        id val = nil;
+        @try { val = object_getIvar(obj, ivs[i]); } @catch (NSException *e) {}
+        if (val) APFudaiCollectPatterns(val, depth + 1, seen, pats, out);
+    }
+    if (ivs) free(ivs);
+}
+
 static id APFudaiFindInternalRouter(id start) {
     if (gFudaiRouterWeak) return gFudaiRouterWeak;
     if (gRouterTable) {
@@ -1727,28 +1760,48 @@ static void APFudaiMuteForDraw(void) {
         APFudaiCollectClass(gCommentFragment, 0, seen, @"AVPlayer", players);
     }
     APLog(@"fudai: mute scan engines=%ld avplayers=%ld", (long)engines.count, (long)players.count);
+    NSMutableArray *liveObjs = [NSMutableArray array];
+    {
+        NSArray<NSString *> *pats = @[@"LiveStreamPlayer", @"LivePlayer", @"StreamPlayer", @"LivePlayerController",
+                                      @"AudioPlayer", @"TTVideoEngine", @"AVPlayer"];
+        NSMutableSet *seen = [NSMutableSet set];
+        for (UIWindow *w in APAllWindows()) APFudaiCollectPatterns(w, 0, seen, pats, liveObjs);
+        APFudaiCollectPatterns(APTopVC(), 0, seen, pats, liveObjs);
+        APFudaiCollectPatterns(gLotteryFragment, 0, seen, pats, liveObjs);
+        APFudaiCollectPatterns(gCommentFragment, 0, seen, pats, liveObjs);
+    }
+    NSMutableSet *clsSet = [NSMutableSet set];
+    for (id o in liveObjs) [clsSet addObject:NSStringFromClass([o class])];
+    APLog(@"fudai: live-like objects=%ld [%@]", (long)liveObjs.count,
+          [[clsSet allObjects] componentsJoinedByString:@","]);
     SEL sv = NSSelectorFromString(@"setVolume:");
     SEL gv = NSSelectorFromString(@"volume");
     NSMutableArray *all = [NSMutableArray arrayWithArray:engines];
     for (id p in players) if (![all containsObject:p]) [all addObject:p];
+    for (id o in liveObjs) if (![all containsObject:o]) [all addObject:o];
     for (id obj in all) {
-        if (![obj respondsToSelector:sv] || ![obj respondsToSelector:gv]) continue;
+        BOOL hasVol = ([obj respondsToSelector:sv] && [obj respondsToSelector:gv]);
+        BOOL hasMute = [obj respondsToSelector:NSSelectorFromString(@"setMuted:")];
+        if (!hasVol && !hasMute) continue;
         @try {
-            id v = [obj valueForKey:@"volume"];
-            if (![v isKindOfClass:[NSNumber class]]) continue;
-            NSNumber *m = nil;
-            @try { m = [obj valueForKey:@"muted"]; } @catch (NSException *e) {}
-            NSMutableDictionary *d = [NSMutableDictionary dictionaryWithDictionary:@{@"obj": obj, @"vol": v}];
-            if ([m isKindOfClass:[NSNumber class]]) d[@"muted"] = m;
-            [gMuteTargets addObject:d];
-            [obj setValue:@(0.0f) forKey:@"volume"];
-            if ([obj respondsToSelector:NSSelectorFromString(@"setMuted:")]) {
-                [obj setValue:@YES forKey:@"muted"];
+            id v = nil, u = nil, m = nil, au = nil;
+            if (hasVol) v = [obj valueForKey:@"volume"];
+            if ([obj respondsToSelector:NSSelectorFromString(@"userSetVolume")]) {
+                @try { u = [obj valueForKey:@"userSetVolume"]; } @catch (NSException *e) {}
             }
+            if (hasMute) { @try { m = [obj valueForKey:@"muted"]; } @catch (NSException *e) {} }
+            NSMutableDictionary *d = [NSMutableDictionary dictionaryWithDictionary:@{@"obj": obj}];
+            if (v) d[@"vol"] = v;
+            if (u) d[@"userVol"] = u;
+            if (m) d[@"muted"] = m;
+            [gMuteTargets addObject:d];
+            if (hasVol) [obj setValue:@(0.0f) forKey:@"volume"];
+            if (u) [obj setValue:@(0.0f) forKey:@"userSetVolume"];
+            if (hasMute) [obj setValue:@YES forKey:@"muted"];
             id after = nil;
             @try { after = [obj valueForKey:@"volume"]; } @catch (NSException *e) {}
-            APLog(@"fudai: mute %@ vol %@ -> %@ mutedBefore=%@",
-                  NSStringFromClass([obj class]), v, after, m ?: @"nil");
+            APLog(@"fudai: mute %@ vol %@ -> %@ user=%@ mutedBefore=%@",
+                  NSStringFromClass([obj class]), v, after, u, m ?: @"nil");
         } @catch (NSException *e) { APLog(@"fudai: mute err %@", e.name); }
     }
     if (!gMuteTargets.count) { lastFail = CACurrentMediaTime(); APLog(@"fudai: mute no engine captured=%ld", (long)engines.count); return; }
@@ -1764,6 +1817,8 @@ static void APFudaiRestoreVolume(void) {
         @try { [obj setValue:v forKey:@"volume"]; } @catch (NSException *e) {}
         NSNumber *m = d[@"muted"];
         if (m) { @try { [obj setValue:m forKey:@"muted"]; } @catch (NSException *e) {} }
+        NSNumber *u = d[@"userVol"];
+        if (u) { @try { [obj setValue:u forKey:@"userSetVolume"]; } @catch (NSException *e) {} }
     }
     gFudaiVolumeMuted = NO;
     APLog(@"fudai: app audio restored targets=%ld", (long)gMuteTargets.count);
@@ -2522,10 +2577,6 @@ static void APFudaiTick(void) {
     // 一次性诊断：无论福袋面板是否已打开都要拿到类信息/桥方法
     APFudaiDumpClassInfo();
 
-    if (!gFudaiVolumeMuted && gFudaiDrawAt > 0 && gFudaiDrawAt - CACurrentMediaTime() > 1.0 &&
-        (APFudaiFindTextContaining(@"等待开奖") || APFudaiFindTextContaining(@"参与成功"))) {
-        APFudaiMuteForDraw();
-    }
     if ((gFudaiDrawAt > 0 && gFudaiDrawAt - CACurrentMediaTime() <= 1.0) || APFudaiFindTextContaining(@"未中奖")) {
         APFudaiCloseResultPopup();
     }
@@ -2556,7 +2607,7 @@ static void APFudaiTick(void) {
             }
             BOOL isCommentBtn = [t containsString:@"发送评论"];
             BOOL canTap = YES;
-            if (isCommentBtn && (APFudaiMuted() || APFudaiConditionDone())) canTap = NO;
+            if (isCommentBtn && APFudaiMuted()) canTap = NO;
             BOOL timeOK = (lastLynxTapAt == 0 || CACurrentMediaTime() - lastLynxTapAt > 6.0);
             BOOL retryOK = (lynxTapCount == 0) || (lynxTapCount < 2 && CACurrentMediaTime() - firstLynxTapAt > 20.0);
             if (canTap && timeOK && retryOK) {
@@ -2735,7 +2786,7 @@ __attribute__((constructor)) static void DYYYAPFixInit(void) {
     gLock = [[NSLock alloc] init];
 
     NSString *app = [[NSBundle mainBundle] bundleIdentifier];
-    APLog(@"==== DYYYAPFix v3.62 boot app=%@ ====", app);
+    APLog(@"==== DYYYAPFix v3.63 boot app=%@ ====", app);
     if (![app isEqualToString:@"com.ss.iphone.ugc.Aweme"]) return;
 
     APScanAll("ctor");
