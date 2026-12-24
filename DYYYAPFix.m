@@ -1,4 +1,4 @@
-// DYYYAPFix v3.74 — 抖音 41.4「自动播放下一条」修复
+// DYYYAPFix v3.75 — 抖音 41.4「自动播放下一条」修复
 //
 // v1.2 的经验：15 个开关全部 hook 成功，但一条 advance 都没有 —— 抖音用的是
 // 自研 TTVideoEngine + TTMetalView 渲染，不走 AVPlayerLayer，所以
@@ -1680,10 +1680,10 @@ static id APHookTTVEAlloc(id self, SEL _cmd) {
 
 static IMP gOrigTVESetVol = NULL;
 static IMP gOrigTVESetMuted = NULL;
-static void APHookTVESetVol(id self, SEL _cmd, float v) {
+static void APHookTVESetVol(id self, SEL _cmd, double v) {
     if (self && gEngineTable) [gEngineTable addObject:self];
-    float vv = gFudaiVolumeMuted ? 0.0f : v;
-    if (gOrigTVESetVol) ((void (*)(id, SEL, float))gOrigTVESetVol)(self, _cmd, vv);
+    double vv = gFudaiVolumeMuted ? 0.0 : v;
+    if (gOrigTVESetVol) ((void (*)(id, SEL, double))gOrigTVESetVol)(self, _cmd, vv);
 }
 static void APHookTVESetMuted(id self, SEL _cmd, BOOL m) {
     if (self && gEngineTable) [gEngineTable addObject:self];
@@ -1893,8 +1893,7 @@ static void APFudaiMuteForDraw(void) {
             if (hasVol) [obj setValue:@(0.0f) forKey:@"volume"];
             if (u) [obj setValue:@(0.0f) forKey:@"userSetVolume"];
             if (hasMute) [obj setValue:@YES forKey:@"muted"];
-            if (hasVol) ((void (*)(id, SEL, float))objc_msgSend)(obj, sv, 0.0f);
-            if (hasMute) ((void (*)(id, SEL, BOOL))objc_msgSend)(obj, NSSelectorFromString(@"setMuted:"), YES);
+
             id after = nil;
             @try { after = [obj valueForKey:@"volume"]; } @catch (NSException *e) {}
             APLog(@"fudai: mute %@ vol %@ -> %@ user=%@ mutedBefore=%@",
@@ -2970,7 +2969,7 @@ __attribute__((constructor)) static void DYYYAPFixInit(void) {
     gLock = [[NSLock alloc] init];
 
     NSString *app = [[NSBundle mainBundle] bundleIdentifier];
-    APLog(@"==== DYYYAPFix v3.74 boot app=%@ ====", app);
+    APLog(@"==== DYYYAPFix v3.75 boot app=%@ ====", app);
     if (![app isEqualToString:@"com.ss.iphone.ugc.Aweme"]) return;
 
     APScanAll("ctor");
