@@ -1,4 +1,4 @@
-// DYYYAPFix v3.55 — 抖音 41.4「自动播放下一条」修复
+// DYYYAPFix v3.56 — 抖音 41.4「自动播放下一条」修复
 //
 // v1.2 的经验：15 个开关全部 hook 成功，但一条 advance 都没有 —— 抖音用的是
 // 自研 TTVideoEngine + TTMetalView 渲染，不走 AVPlayerLayer，所以
@@ -1486,89 +1486,92 @@ static NSString *APDigitsAfter(NSString *s, NSString *key) {
 }
 
 static BOOL gFudaiVolumeMuted = NO;
-static float gFudaiSavedVolume = -1.0f;
-static id gFudaiVolView = nil;
-static UISlider *gFudaiVolSlider = nil;
+static NSMutableArray *gMuteTargets = nil;
+static NSMutableSet *gMuteSeen = nil;
 
-static void APFudaiLogAVSCEncoding(void) {
-    static BOOL tried = NO;
-    if (tried) return;
-    tried = YES;
-    dlopen("/System/Library/PrivateFrameworks/MediaExperience.framework/MediaExperience", RTLD_NOW);
-    Class c = NSClassFromString(@"AVSystemController");
-    if (!c) { APLog(@"fudai: avsc missing"); return; }
-    Method m1 = class_getInstanceMethod(c, NSSelectorFromString(@"getVolume:forCategory:"));
-    Method m2 = class_getInstanceMethod(c, NSSelectorFromString(@"setVolumeTo:forCategory:"));
-    APLog(@"fudai: avsc get=%s set=%s", m1 ? method_getTypeEncoding(m1) : "-", m2 ? method_getTypeEncoding(m2) : "-");
-}
+static void APFudaiProbeObject(id obj, int depth) {
+    if (!obj || depth > 6 || !gMuteSeen) return;
+    Class c = object_getClass(obj);
+    if (!c) return;
+    NSString *cn = NSStringFromClass(c);
+    if (!cn.length) return;
+    if ([cn hasPrefix:@"NS"] || [cn hasPrefix:@"__"] || [cn containsString:@"Block"]) return;
+    NSNumber *key = @((uintptr_t)obj);
+    if ([gMuteSeen containsObject:key]) return;
+    [gMuteSeen addObject:key];
+    if (gMuteSeen.count > 6000) return;
 
-static UISlider *APFudaiVolumeSlider(void) {
-    if (gFudaiVolSlider) return gFudaiVolSlider;
-    dlopen("/System/Library/Frameworks/MediaPlayer.framework/MediaPlayer", RTLD_NOW);
-    Class mv = NSClassFromString(@"MPVolumeView");
-    if (!mv) { APLog(@"fudai: MPVolumeView missing"); return nil; }
-    id obj = ((id (*)(id, SEL))objc_msgSend)(mv, NSSelectorFromString(@"alloc"));
-    id v = ((id (*)(id, SEL, CGRect))objc_msgSend)(obj, NSSelectorFromString(@"initWithFrame:"), CGRectMake(-300, -300, 120, 30));
-    UIWindow *w = nil;
-    for (UIWindow *win in APAllWindows()) {
-        if (win.bounds.size.width > 100) { w = win; break; }
+    SEL sv = NSSelectorFromString(@"setVolume:");
+    SEL gv = NSSelectorFromString(@"volume");
+    if ([cn rangeOfString:@"Player" options:NSCaseInsensitiveSearch].location != NSNotFound ||
+        [cn rangeOfString:@"Engine" options:NSCaseInsensitiveSearch].location != NSNotFound ||
+        [cn rangeOfString:@"Video" options:NSCaseInsensitiveSearch].location != NSNotFound ||
+        [cn rangeOfString:@"Audio" options:NSCaseInsensitiveSearch].location != NSNotFound) {
+        if ([obj respondsToSelector:sv] && [obj respondsToSelector:gv]) {
+            @try {
+                id v = [obj valueForKey:@"volume"];
+                if ([v isKindOfClass:[NSNumber class]]) {
+                    [gMuteTargets addObject:@{@"obj": obj, @"vol": v}];
+                    APLog(@"fudai: mute candidate %@ vol=%@", cn, v);
+                }
+            } @catch (NSException *e) {}
+            return;
+        }
     }
-    if (!w) { APLog(@"fudai: volume no window"); return nil; }
-    [w addSubview:(UIView *)v];
-    [(UIView *)v setNeedsLayout];
-    [(UIView *)v layoutIfNeeded];
-    NSMutableArray *stack = [NSMutableArray arrayWithObject:v];
-    UISlider *sl = nil;
-    while (stack.count) {
-        UIView *u = stack.lastObject;
-        [stack removeLastObject];
-        if ([u isKindOfClass:[UISlider class]]) { sl = (UISlider *)u; break; }
-        [stack addObjectsFromArray:u.subviews];
+    if (depth >= 6) return;
+
+    if ([obj isKindOfClass:[UIView class]]) {
+        for (UIView *sub in [(UIView *)obj subviews]) APFudaiProbeObject(sub, depth + 1);
     }
-    if (!sl) { APLog(@"fudai: volume slider not found"); [(UIView *)v removeFromSuperview]; return nil; }
-    [(UIView *)v setHidden:YES];
-    gFudaiVolView = v;
-    gFudaiVolSlider = sl;
-    APLog(@"fudai: volume slider ready val=%.2f", sl.value);
-    return sl;
-}
-
-static BOOL APFudaiGetMediaVolume(float *out) {
-    UISlider *sl = APFudaiVolumeSlider();
-    if (!sl || !out) return NO;
-    *out = sl.value;
-    return YES;
-}
-
-static void APFudaiSetMediaVolume(float v) {
-    UISlider *sl = APFudaiVolumeSlider();
-    if (!sl) return;
-    [sl setValue:v animated:NO];
-    [sl sendActionsForControlEvents:UIControlEventValueChanged];
-    [sl sendActionsForControlEvents:UIControlEventTouchUpInside];
-    APLog(@"fudai: volume slider set=%.2f now=%.2f", v, sl.value);
+    if ([obj isKindOfClass:[UIViewController class]]) {
+        UIViewController *vc = (UIViewController *)obj;
+        APFudaiProbeObject(vc.view, depth + 1);
+        for (UIViewController *ch in vc.childViewControllers) APFudaiProbeObject(ch, depth + 1);
+        APFudaiProbeObject(vc.presentedViewController, depth + 1);
+    }
+    unsigned int n = 0;
+    Ivar *ivs = class_copyIvarList(c, &n);
+    for (unsigned int i = 0; i < n && i < 80; i++) {
+        const char *tn = ivar_getTypeEncoding(ivs[i]);
+        if (!tn || tn[0] != '@') continue;
+        id val = nil;
+        @try { val = object_getIvar(obj, ivs[i]); } @catch (NSException *e) {}
+        if (val) APFudaiProbeObject(val, depth + 1);
+    }
+    if (ivs) free(ivs);
 }
 
 static void APFudaiMuteForDraw(void) {
     if (gFudaiVolumeMuted) return;
-    APFudaiLogAVSCEncoding();
-    float cur = -1.0f;
-    BOOL ok = APFudaiGetMediaVolume(&cur);
-    APLog(@"fudai: mute volume cur=%.2f ok=%d", cur, ok);
-    if (!ok) return;
-    gFudaiSavedVolume = cur;
-    APFudaiSetMediaVolume(0.0f);
+    if (gFudaiDrawAt > 0 && gFudaiDrawAt - CACurrentMediaTime() <= 10.0) {
+        APLog(@"fudai: mute skipped (<=10s to draw)");
+        return;
+    }
+    if (!gMuteTargets) { gMuteTargets = [NSMutableArray array]; gMuteSeen = [NSMutableSet set]; }
+    [gMuteSeen removeAllObjects];
+    [gMuteTargets removeAllObjects];
+    for (UIWindow *win in APAllWindows()) APFudaiProbeObject(win, 0);
+    APFudaiProbeObject(APTopVC(), 0);
+    APFudaiProbeObject(gLotteryFragment, 0);
+    APFudaiProbeObject(gCommentFragment, 0);
+    if (!gMuteTargets.count) { APLog(@"fudai: mute no player found"); return; }
+    for (NSDictionary *d in gMuteTargets) {
+        id obj = d[@"obj"];
+        @try { [obj setValue:@(0.0f) forKey:@"volume"]; } @catch (NSException *e) {}
+    }
     gFudaiVolumeMuted = YES;
-    APLog(@"fudai: volume muted saved=%.2f", cur);
+    APLog(@"fudai: app audio muted targets=%ld", (long)gMuteTargets.count);
 }
 
 static void APFudaiRestoreVolume(void) {
     if (!gFudaiVolumeMuted) return;
-    float v = gFudaiSavedVolume;
-    if (v < 0.0f) v = 0.8f;
-    APFudaiSetMediaVolume(v);
+    for (NSDictionary *d in gMuteTargets) {
+        id obj = d[@"obj"];
+        NSNumber *v = d[@"vol"];
+        @try { [obj setValue:v forKey:@"volume"]; } @catch (NSException *e) {}
+    }
     gFudaiVolumeMuted = NO;
-    APLog(@"fudai: volume restored=%.2f", v);
+    APLog(@"fudai: app audio restored targets=%ld", (long)gMuteTargets.count);
 }
 
 static void APBringAppToFront(void) {
@@ -1605,6 +1608,9 @@ static void APFudaiTimerTick(void) {
     if (gFudaiDrawAt <= 0) return;
     NSTimeInterval left = gFudaiDrawAt - CACurrentMediaTime();
     BOOL active = ([UIApplication sharedApplication].applicationState == UIApplicationStateActive);
+    if (gFudaiVolumeMuted && left <= 10.0) {
+        APFudaiRestoreVolume();
+    }
     if (!gFudaiPreWarned && left <= 5.0 && left > -2.0) {
         gFudaiPreWarned = YES;
         APLog(@"fudai: 5s before draw left=%.1f active=%d", left, active);
@@ -2456,7 +2462,7 @@ __attribute__((constructor)) static void DYYYAPFixInit(void) {
     gLock = [[NSLock alloc] init];
 
     NSString *app = [[NSBundle mainBundle] bundleIdentifier];
-    APLog(@"==== DYYYAPFix v3.55 boot app=%@ ====", app);
+    APLog(@"==== DYYYAPFix v3.56 boot app=%@ ====", app);
     if (![app isEqualToString:@"com.ss.iphone.ugc.Aweme"]) return;
 
     APScanAll("ctor");
