@@ -1,4 +1,4 @@
-// DYYYAPFix v3.58 — 抖音 41.4「自动播放下一条」修复
+// DYYYAPFix v3.59 — 抖音 41.4「自动播放下一条」修复
 //
 // v1.2 的经验：15 个开关全部 hook 成功，但一条 advance 都没有 —— 抖音用的是
 // 自研 TTVideoEngine + TTMetalView 渲染，不走 AVPlayerLayer，所以
@@ -1111,6 +1111,105 @@ static void APInstallShortTouchHooks(void) {
           gOrigClickView != NULL, gOrigBigCard != NULL, gOrigLynxTemp != NULL, gOrigShowArea != NULL);
 }
 
+static __weak id gFudaiRouterWeak = nil;
+static NSHashTable *gRouterTable = nil;
+static IMP gOrigRouterAlloc = NULL;
+
+static id APHookRouterAlloc(id self, SEL _cmd) {
+    id obj = gOrigRouterAlloc ? ((id (*)(id, SEL))gOrigRouterAlloc)(self, _cmd) : nil;
+    if (obj && gRouterTable) [gRouterTable addObject:obj];
+    return obj;
+}
+
+static id APFudaiWalkRouter(id obj, int depth, NSMutableSet *seen) {
+    if (!obj || depth > 10) return nil;
+    Class c = object_getClass(obj);
+    if (!c || class_isMetaClass(c)) return nil;
+    NSString *cn = NSStringFromClass(c);
+    if (!cn.length) return nil;
+    if ([cn isEqualToString:@"IESLiveInternalRouterImpl"]) return obj;
+    if ([cn hasPrefix:@"NS"] || [cn hasPrefix:@"__"]) return nil;
+    NSNumber *key = @((uintptr_t)obj);
+    if ([seen containsObject:key]) return nil;
+    [seen addObject:key];
+    if (seen.count > 8000) return nil;
+    if ([obj isKindOfClass:[UIView class]]) {
+        for (UIView *sub in [(UIView *)obj subviews]) {
+            id r = APFudaiWalkRouter(sub, depth + 1, seen);
+            if (r) return r;
+        }
+    }
+    unsigned int n = 0;
+    Ivar *ivs = class_copyIvarList(c, &n);
+    for (unsigned int i = 0; i < n && i < 120; i++) {
+        const char *tn = ivar_getTypeEncoding(ivs[i]);
+        if (!tn || tn[0] != '@') continue;
+        id val = nil;
+        @try { val = object_getIvar(obj, ivs[i]); } @catch (NSException *e) {}
+        if (val) {
+            id r = APFudaiWalkRouter(val, depth + 1, seen);
+            if (r) { if (ivs) free(ivs); return r; }
+        }
+    }
+    if (ivs) free(ivs);
+    return nil;
+}
+
+static id APFudaiWalkForClass(id obj, int depth, NSMutableSet *seen, NSString *want) {
+    if (!obj || depth > 10 || !want) return nil;
+    Class c = object_getClass(obj);
+    if (!c || class_isMetaClass(c)) return nil;
+    NSString *cn = NSStringFromClass(c);
+    if (!cn.length) return nil;
+    if ([cn isEqualToString:want]) return obj;
+    if ([cn hasPrefix:@"NS"] || [cn hasPrefix:@"__"]) return nil;
+    NSNumber *key = @((uintptr_t)obj);
+    if ([seen containsObject:key]) return nil;
+    [seen addObject:key];
+    if (seen.count > 8000) return nil;
+    if ([obj isKindOfClass:[UIView class]]) {
+        for (UIView *sub in [(UIView *)obj subviews]) {
+            id r = APFudaiWalkForClass(sub, depth + 1, seen, want);
+            if (r) return r;
+        }
+    }
+    unsigned int n = 0;
+    Ivar *ivs = class_copyIvarList(c, &n);
+    for (unsigned int i = 0; i < n && i < 120; i++) {
+        const char *tn = ivar_getTypeEncoding(ivs[i]);
+        if (!tn || tn[0] != '@') continue;
+        id val = nil;
+        @try { val = object_getIvar(obj, ivs[i]); } @catch (NSException *e) {}
+        if (val) {
+            id r = APFudaiWalkForClass(val, depth + 1, seen, want);
+            if (r) { if (ivs) free(ivs); return r; }
+        }
+    }
+    if (ivs) free(ivs);
+    return nil;
+}
+
+static id APFudaiFindInternalRouter(id start) {
+    if (gFudaiRouterWeak) return gFudaiRouterWeak;
+    if (gRouterTable) {
+        for (id r in gRouterTable.allObjects) {
+            if (r) { gFudaiRouterWeak = r; return r; }
+        }
+    }
+    NSMutableSet *seen = [NSMutableSet set];
+    id r = start ? APFudaiWalkRouter(start, 0, seen) : nil;
+    if (!r) r = APFudaiWalkRouter(APTopVC(), 0, seen);
+    if (!r) {
+        for (UIWindow *w in APAllWindows()) {
+            r = APFudaiWalkRouter(w, 0, seen);
+            if (r) break;
+        }
+    }
+    if (r) gFudaiRouterWeak = r;
+    APLog(@"fudai: router find -> %@ visited=%ld", r ? NSStringFromClass([r class]) : @"nil", (long)seen.count);
+    return r;
+}
+
 static BOOL APShortTouchClick(UIView *view) {
     Class stCls = NSClassFromString(@"IESLiveConfigurableShortTouchView");
     if (!stCls) return NO;
@@ -1139,6 +1238,10 @@ static BOOL APShortTouchClick(UIView *view) {
     static NSTimeInterval lastOpen = 0;
     if (CACurrentMediaTime() - lastOpen > 20.0) {
         lastOpen = CACurrentMediaTime();
+        id foundRouter = nil;
+        @try { foundRouter = [gLotteryFragment valueForKey:@"internalRouter"]; } @catch (NSException *e) {}
+        if (!foundRouter) foundRouter = APFudaiFindInternalRouter(del);
+        APLog(@"fudai: router for open = %@", foundRouter ? NSStringFromClass([foundRouter class]) : @"nil");
         // 模板里打开时要带 lottery_id / room_id / anchor_id 等参数，缺了会被 handler 丢掉
         NSString *lotteryId = nil, *ridStr = nil, *aidStr = nil;
         @try {
@@ -1173,7 +1276,11 @@ static BOOL APShortTouchClick(UIView *view) {
         } @catch (NSException *e) {}
         @try {
             id frag2 = gLotteryFragment;
-            id rs = [frag2 valueForKey:@"roomService"];
+            id rs = nil;
+            @try { if (frag2) rs = [frag2 valueForKey:@"roomService"]; } @catch (NSException *e) {}
+            if (!rs && foundRouter) {
+                @try { rs = [foundRouter valueForKey:@"roomService"]; } @catch (NSException *e) {}
+            }
             @try { ridStr = [[rs valueForKey:@"roomId"] description]; } @catch (NSException *e) {}
             @try { aidStr = [[rs valueForKey:@"anchorId"] description]; } @catch (NSException *e) {}
             if (!ridStr) {
@@ -1262,6 +1369,7 @@ static BOOL APShortTouchClick(UIView *view) {
         if (aidStr.length) gFudaiAnchorId = aidStr;
         NSString *u2 = mu;
         NSURL *url = [NSURL URLWithString:u2];
+        id routerLocal = foundRouter;
         dispatch_async(dispatch_get_main_queue(), ^{
             // 先用直播间自己的 schema handler（直播间 URL 只认 IESLiveURLSchemaHandlerImpl）
             id frag = gLotteryFragment;
@@ -1277,8 +1385,8 @@ static BOOL APShortTouchClick(UIView *view) {
                 }
             }
             {
-                id ir = nil;
-                @try { ir = [frag valueForKey:@"internalRouter"]; } @catch (NSException *e) {}
+                id ir = routerLocal;
+                if (!ir) { @try { ir = [frag valueForKey:@"internalRouter"]; } @catch (NSException *e) {} }
                 SEL irs = NSSelectorFromString(@"openHybridWithScheme:eventParams:");
                 if (ir && [ir respondsToSelector:irs]) {
                     ((void (*)(id, SEL, NSString *, id))objc_msgSend)(ir, irs, u2, nil);
@@ -1534,10 +1642,31 @@ static void APInstallEngineHook(void) {
     }
     if (ms2) free(ms2);
     APLog(@"fudai: TTVideoEngine vol methods=[%@]", [vols componentsJoinedByString:@","]);
+    if (!gRouterTable) gRouterTable = [NSHashTable weakObjectsHashTable];
+    Class rc = NSClassFromString(@"IESLiveInternalRouterImpl");
+    if (rc) {
+        Class rmeta = object_getClass((id)rc);
+        SEL rasel = NSSelectorFromString(@"alloc");
+        Method rown = NULL;
+        unsigned int rn = 0;
+        Method *rms = class_copyMethodList(rmeta, &rn);
+        for (unsigned int i = 0; i < rn; i++) if (method_getName(rms[i]) == rasel) { rown = rms[i]; break; }
+        if (rms) free(rms);
+        if (rown) {
+            gOrigRouterAlloc = method_setImplementation(rown, (IMP)APHookRouterAlloc);
+        } else {
+            Class rsup = class_getSuperclass(rmeta);
+            gOrigRouterAlloc = rsup ? class_getMethodImplementation(rsup, rasel) : NULL;
+            class_addMethod(rmeta, rasel, (IMP)APHookRouterAlloc, "@@:");
+        }
+        APLog(@"fudai: router alloc hooked=%d", gOrigRouterAlloc != NULL);
+    }
 }
 
 static void APFudaiMuteForDraw(void) {
     if (gFudaiVolumeMuted) return;
+    static NSTimeInterval lastFail = 0;
+    if (lastFail > 0 && CACurrentMediaTime() - lastFail < 2.0) return;
     if (gFudaiDrawAt > 0 && gFudaiDrawAt - CACurrentMediaTime() <= 10.0) {
         APLog(@"fudai: mute skipped (<=10s to draw)");
         return;
@@ -1545,6 +1674,20 @@ static void APFudaiMuteForDraw(void) {
     if (!gMuteTargets) gMuteTargets = [NSMutableArray array];
     [gMuteTargets removeAllObjects];
     NSArray *engines = gEngineTable ? gEngineTable.allObjects : @[];
+    if (!engines.count) {
+        NSMutableSet *seen = [NSMutableSet set];
+        NSMutableArray *found = [NSMutableArray array];
+        for (UIWindow *w in APAllWindows()) {
+            id e = APFudaiWalkForClass(w, 0, seen, @"TTVideoEngine");
+            if (e) [found addObject:e];
+        }
+        id e2 = APFudaiWalkForClass(APTopVC(), 0, seen, @"TTVideoEngine");
+        if (e2) [found addObject:e2];
+        id e3 = APFudaiWalkForClass(gLotteryFragment, 0, seen, @"TTVideoEngine");
+        if (e3) [found addObject:e3];
+        engines = found;
+        if (engines.count) APLog(@"fudai: engine found via walk=%ld", (long)engines.count);
+    }
     SEL sv = NSSelectorFromString(@"setVolume:");
     SEL gv = NSSelectorFromString(@"volume");
     for (id obj in engines) {
@@ -1558,7 +1701,7 @@ static void APFudaiMuteForDraw(void) {
             }
         } @catch (NSException *e) { APLog(@"fudai: mute candidate err=%@", e.name); }
     }
-    if (!gMuteTargets.count) { APLog(@"fudai: mute no engine captured=%ld", (long)engines.count); return; }
+    if (!gMuteTargets.count) { lastFail = CACurrentMediaTime(); APLog(@"fudai: mute no engine captured=%ld", (long)engines.count); return; }
     gFudaiVolumeMuted = YES;
     APLog(@"fudai: app audio muted targets=%ld", (long)gMuteTargets.count);
 }
@@ -2540,7 +2683,7 @@ __attribute__((constructor)) static void DYYYAPFixInit(void) {
     gLock = [[NSLock alloc] init];
 
     NSString *app = [[NSBundle mainBundle] bundleIdentifier];
-    APLog(@"==== DYYYAPFix v3.58 boot app=%@ ====", app);
+    APLog(@"==== DYYYAPFix v3.59 boot app=%@ ====", app);
     if (![app isEqualToString:@"com.ss.iphone.ugc.Aweme"]) return;
 
     APScanAll("ctor");
