@@ -1,4 +1,4 @@
-// DYYYAPFix v3.56 — 抖音 41.4「自动播放下一条」修复
+// DYYYAPFix v3.57 — 抖音 41.4「自动播放下一条」修复
 //
 // v1.2 的经验：15 个开关全部 hook 成功，但一条 advance 都没有 —— 抖音用的是
 // 自研 TTVideoEngine + TTMetalView 渲染，不走 AVPlayerLayer，所以
@@ -37,6 +37,7 @@ static BOOL gFudaiEndWarned;
 static BOOL gFudaiSecondWarned;
 static NSString *gFudaiDrawId;
 static void APFudaiRestoreVolume(void);
+static void APInstallEngineHook(void);
 static NSString *gFudaiRoomId;
 static NSString *gFudaiAnchorId;
 static NSString *APDigitsAfter(NSString *s, NSString *key);
@@ -1487,58 +1488,49 @@ static NSString *APDigitsAfter(NSString *s, NSString *key) {
 
 static BOOL gFudaiVolumeMuted = NO;
 static NSMutableArray *gMuteTargets = nil;
-static NSMutableSet *gMuteSeen = nil;
+static NSHashTable *gEngineTable = nil;
+static IMP gOrigTTVEAlloc = NULL;
+static BOOL gEngineHookTried = NO;
 
-static void APFudaiProbeObject(id obj, int depth) {
-    if (!obj || depth > 6 || !gMuteSeen) return;
-    Class c = object_getClass(obj);
-    if (!c) return;
-    NSString *cn = NSStringFromClass(c);
-    if (!cn.length) return;
-    if ([cn hasPrefix:@"NS"] || [cn hasPrefix:@"__"] || [cn containsString:@"Block"]) return;
-    NSNumber *key = @((uintptr_t)obj);
-    if ([gMuteSeen containsObject:key]) return;
-    [gMuteSeen addObject:key];
-    if (gMuteSeen.count > 6000) return;
+static id APHookTTVEAlloc(id self, SEL _cmd) {
+    id obj = gOrigTTVEAlloc ? ((id (*)(id, SEL))gOrigTTVEAlloc)(self, _cmd) : nil;
+    if (obj && gEngineTable) [gEngineTable addObject:obj];
+    return obj;
+}
 
-    SEL sv = NSSelectorFromString(@"setVolume:");
-    SEL gv = NSSelectorFromString(@"volume");
-    if ([cn rangeOfString:@"Player" options:NSCaseInsensitiveSearch].location != NSNotFound ||
-        [cn rangeOfString:@"Engine" options:NSCaseInsensitiveSearch].location != NSNotFound ||
-        [cn rangeOfString:@"Video" options:NSCaseInsensitiveSearch].location != NSNotFound ||
-        [cn rangeOfString:@"Audio" options:NSCaseInsensitiveSearch].location != NSNotFound) {
-        if ([obj respondsToSelector:sv] && [obj respondsToSelector:gv]) {
-            @try {
-                id v = [obj valueForKey:@"volume"];
-                if ([v isKindOfClass:[NSNumber class]]) {
-                    [gMuteTargets addObject:@{@"obj": obj, @"vol": v}];
-                    APLog(@"fudai: mute candidate %@ vol=%@", cn, v);
-                }
-            } @catch (NSException *e) {}
-            return;
+static void APInstallEngineHook(void) {
+    if (gEngineHookTried) return;
+    gEngineHookTried = YES;
+    if (!gEngineTable) gEngineTable = [NSHashTable weakObjectsHashTable];
+    Class c = NSClassFromString(@"TTVideoEngine");
+    if (!c) { APLog(@"fudai: TTVideoEngine class missing"); return; }
+    Class meta = object_getClass((id)c);
+    SEL asel = NSSelectorFromString(@"alloc");
+    Method own = NULL;
+    unsigned int n = 0;
+    Method *ms = class_copyMethodList(meta, &n);
+    for (unsigned int i = 0; i < n; i++) if (method_getName(ms[i]) == asel) { own = ms[i]; break; }
+    if (ms) free(ms);
+    if (own) {
+        gOrigTTVEAlloc = method_setImplementation(own, (IMP)APHookTTVEAlloc);
+    } else {
+        Class sup = class_getSuperclass(meta);
+        gOrigTTVEAlloc = sup ? class_getMethodImplementation(sup, asel) : NULL;
+        if (!class_addMethod(meta, asel, (IMP)APHookTTVEAlloc, "@@:")) {
+            APLog(@"fudai: TTVideoEngine alloc swizzle failed");
         }
     }
-    if (depth >= 6) return;
-
-    if ([obj isKindOfClass:[UIView class]]) {
-        for (UIView *sub in [(UIView *)obj subviews]) APFudaiProbeObject(sub, depth + 1);
+    APLog(@"fudai: TTVideoEngine alloc hooked=%d", gOrigTTVEAlloc != NULL);
+    unsigned int mn = 0;
+    Method *ms2 = class_copyMethodList(c, &mn);
+    NSMutableArray<NSString *> *vols = [NSMutableArray array];
+    for (unsigned int i = 0; i < mn; i++) {
+        NSString *sn = NSStringFromSelector(method_getName(ms2[i]));
+        if ([sn rangeOfString:@"olume"].location != NSNotFound ||
+            [sn rangeOfString:@"ute"].location != NSNotFound) [vols addObject:sn];
     }
-    if ([obj isKindOfClass:[UIViewController class]]) {
-        UIViewController *vc = (UIViewController *)obj;
-        APFudaiProbeObject(vc.view, depth + 1);
-        for (UIViewController *ch in vc.childViewControllers) APFudaiProbeObject(ch, depth + 1);
-        APFudaiProbeObject(vc.presentedViewController, depth + 1);
-    }
-    unsigned int n = 0;
-    Ivar *ivs = class_copyIvarList(c, &n);
-    for (unsigned int i = 0; i < n && i < 80; i++) {
-        const char *tn = ivar_getTypeEncoding(ivs[i]);
-        if (!tn || tn[0] != '@') continue;
-        id val = nil;
-        @try { val = object_getIvar(obj, ivs[i]); } @catch (NSException *e) {}
-        if (val) APFudaiProbeObject(val, depth + 1);
-    }
-    if (ivs) free(ivs);
+    if (ms2) free(ms2);
+    APLog(@"fudai: TTVideoEngine vol methods=[%@]", [vols componentsJoinedByString:@","]);
 }
 
 static void APFudaiMuteForDraw(void) {
@@ -1547,18 +1539,23 @@ static void APFudaiMuteForDraw(void) {
         APLog(@"fudai: mute skipped (<=10s to draw)");
         return;
     }
-    if (!gMuteTargets) { gMuteTargets = [NSMutableArray array]; gMuteSeen = [NSMutableSet set]; }
-    [gMuteSeen removeAllObjects];
+    if (!gMuteTargets) gMuteTargets = [NSMutableArray array];
     [gMuteTargets removeAllObjects];
-    for (UIWindow *win in APAllWindows()) APFudaiProbeObject(win, 0);
-    APFudaiProbeObject(APTopVC(), 0);
-    APFudaiProbeObject(gLotteryFragment, 0);
-    APFudaiProbeObject(gCommentFragment, 0);
-    if (!gMuteTargets.count) { APLog(@"fudai: mute no player found"); return; }
-    for (NSDictionary *d in gMuteTargets) {
-        id obj = d[@"obj"];
-        @try { [obj setValue:@(0.0f) forKey:@"volume"]; } @catch (NSException *e) {}
+    NSArray *engines = gEngineTable ? gEngineTable.allObjects : @[];
+    SEL sv = NSSelectorFromString(@"setVolume:");
+    SEL gv = NSSelectorFromString(@"volume");
+    for (id obj in engines) {
+        if (![obj respondsToSelector:sv] || ![obj respondsToSelector:gv]) continue;
+        @try {
+            id v = [obj valueForKey:@"volume"];
+            if ([v isKindOfClass:[NSNumber class]]) {
+                [gMuteTargets addObject:@{@"obj": obj, @"vol": v}];
+                APLog(@"fudai: mute candidate %@ vol=%@", NSStringFromClass([obj class]), v);
+                [obj setValue:@(0.0f) forKey:@"volume"];
+            }
+        } @catch (NSException *e) { APLog(@"fudai: mute candidate err=%@", e.name); }
     }
+    if (!gMuteTargets.count) { APLog(@"fudai: mute no engine captured=%ld", (long)engines.count); return; }
     gFudaiVolumeMuted = YES;
     APLog(@"fudai: app audio muted targets=%ld", (long)gMuteTargets.count);
 }
@@ -2462,7 +2459,7 @@ __attribute__((constructor)) static void DYYYAPFixInit(void) {
     gLock = [[NSLock alloc] init];
 
     NSString *app = [[NSBundle mainBundle] bundleIdentifier];
-    APLog(@"==== DYYYAPFix v3.56 boot app=%@ ====", app);
+    APLog(@"==== DYYYAPFix v3.57 boot app=%@ ====", app);
     if (![app isEqualToString:@"com.ss.iphone.ugc.Aweme"]) return;
 
     APScanAll("ctor");
@@ -2474,6 +2471,7 @@ __attribute__((constructor)) static void DYYYAPFixInit(void) {
                    dispatch_get_main_queue(), ^{
                      APInstallNotifSniffer();
                      APScanAll("late-ctor");
+                     APInstallEngineHook();
 
                      [[NSNotificationCenter defaultCenter]
                          addObserverForName:AVPlayerItemDidPlayToEndTimeNotification
