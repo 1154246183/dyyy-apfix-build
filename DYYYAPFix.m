@@ -1,4 +1,4 @@
-// DYYYAPFix v3.47 — 抖音 41.4「自动播放下一条」修复
+// DYYYAPFix v3.48 — 抖音 41.4「自动播放下一条」修复
 //
 // v1.2 的经验：15 个开关全部 hook 成功，但一条 advance 都没有 —— 抖音用的是
 // 自研 TTVideoEngine + TTMetalView 渲染，不走 AVPlayerLayer，所以
@@ -917,7 +917,7 @@ static NSString *APDumpObjProps(id obj, NSUInteger maxLen) {
     NSMutableString *ms = [NSMutableString string];
     unsigned int n = 0;
     objc_property_t *props = class_copyPropertyList([obj class], &n);
-    for (unsigned int i = 0; i < n && i < 20; i++) {
+    for (unsigned int i = 0; i < n && i < 60; i++) {
         const char *nm = property_getName(props[i]);
         if (!nm) continue;
         NSString *k = [NSString stringWithUTF8String:nm];
@@ -935,8 +935,58 @@ static void APHookApiSend(id self, SEL _cmd, id model, id cb, id di) {
           model ? NSStringFromClass([model class]) : @"nil",
           cb ? NSStringFromClass([cb class]) : @"nil",
           di ? NSStringFromClass([di class]) : @"nil",
-          APDumpObjProps(model, 500), APBlockSig(cb));
-    if (gOrigApiSend) ((void (*)(id, SEL, id, id, id))gOrigApiSend)(self, _cmd, model, cb, di);
+          APDumpObjProps(model, 1600), APBlockSig(cb));
+    if (!gOrigApiSend) return;
+    if (!cb) {
+        ((void (*)(id, SEL, id, id, id))gOrigApiSend)(self, _cmd, model, nil, di);
+        return;
+    }
+    id copied = [cb copy];
+    void (^orig)(id, id) = (__bridge void (^)(id, id))copied;
+    void (^wrapped)(id, id) = ^(id resp, id err) {
+        APLog(@"HOOK api sendComment result resp=%@ props=[%@] err=%@",
+              resp ? NSStringFromClass([resp class]) : @"nil",
+              APDumpObjProps(resp, 1200), err);
+        orig(resp, err);
+    };
+    ((void (*)(id, SEL, id, id, id))gOrigApiSend)(self, _cmd, model, [wrapped copy], di);
+}
+
+static __weak id gBridgeHandler = nil;
+static id gCommentCallBlock = nil;
+static IMP gOrigBridgeRegister = NULL;
+static IMP gOrigCommentCallHandler = NULL;
+static IMP gOrigOpenCommentPanel = NULL;
+
+static void APHookBridgeRegister(id self, SEL _cmd, id bridge) {
+    gBridgeHandler = self;
+    APLog(@"HOOK bridge registerHandlerWithBridge: self=%@ bridge=%@",
+          NSStringFromClass([self class]), bridge ? NSStringFromClass([bridge class]) : @"nil");
+    static BOOL dumped = NO;
+    if (!dumped && bridge) {
+        dumped = YES;
+        unsigned int n = 0;
+        Method *ms = class_copyMethodList([bridge class], &n);
+        NSMutableArray<NSString *> *arr = [NSMutableArray array];
+        for (unsigned int i = 0; i < n && i < 80; i++) [arr addObject:NSStringFromSelector(method_getName(ms[i]))];
+        if (ms) free(ms);
+        APLog(@"HOOK bridge methods: %@", [arr componentsJoinedByString:@","]);
+    }
+    if (gOrigBridgeRegister) ((void (*)(id, SEL, id))gOrigBridgeRegister)(self, _cmd, bridge);
+}
+
+static id APHookCommentCallHandler(id self, SEL _cmd) {
+    gBridgeHandler = self;
+    id blk = gOrigCommentCallHandler ? ((id (*)(id, SEL))gOrigCommentCallHandler)(self, _cmd) : nil;
+    APLog(@"HOOK bridge commentCallHandler -> %@ sig=%s",
+          blk ? NSStringFromClass([blk class]) : @"nil", APBlockSig(blk));
+    if (blk) gCommentCallBlock = [blk copy];
+    return blk;
+}
+
+static void APHookOpenCommentPanel(id self, SEL _cmd) {
+    APLog(@"HOOK bridge openCommentPanel");
+    if (gOrigOpenCommentPanel) ((void (*)(id, SEL))gOrigOpenCommentPanel)(self, _cmd);
 }
 static __weak id gLotteryFragment = nil;
 static IMP gOrigLotteryMount = NULL;
@@ -1895,7 +1945,7 @@ static void APFudaiTick(void) {
         lastJoinTap = CACurrentMediaTime();
         NSString *t = APFudaiText(join);
         NSString *cond = APFudaiFindConditionContent();
-        APLog(@"fudai: join cond=%@", cond ?: @"?");
+        APLog(@"fudai: join cond=%@ bridge=%d block=%d", cond ?: @"?", gBridgeHandler != nil, gCommentCallBlock != nil);
         // 每个福袋（lottery_id + 文案）只发一次评论，避免刷屏被判禁言
         if (cond && gCommentFragment && !APFudaiConditionDone() && !APFudaiMuted()) {
             NSString *key = [NSString stringWithFormat:@"%@|%@", gFudaiDrawId ?: @"", cond ?: @""];
@@ -1983,6 +2033,17 @@ static void APFudaiTick(void) {
                 APLog(@"fudai-hook: lottery extras auth=%d open=%d page=%d didClick=%d",
                       gOrigCheckAuth != NULL, gOrigRealOpen != NULL, gOrigOpenPage != NULL, gOrigItemDidClick != NULL);
             }
+            Class bh = NSClassFromString(@"IESLiveCommunityBaseJSBridgeHandler");
+            if (bh) {
+                Method mb = class_getInstanceMethod(bh, NSSelectorFromString(@"registerHandlerWithBridge:"));
+                if (mb) gOrigBridgeRegister = method_setImplementation(mb, (IMP)APHookBridgeRegister);
+                Method mc = class_getInstanceMethod(bh, NSSelectorFromString(@"commentCallHandler"));
+                if (mc) gOrigCommentCallHandler = method_setImplementation(mc, (IMP)APHookCommentCallHandler);
+                Method mo = class_getInstanceMethod(bh, NSSelectorFromString(@"openCommentPanel"));
+                if (mo) gOrigOpenCommentPanel = method_setImplementation(mo, (IMP)APHookOpenCommentPanel);
+                APLog(@"fudai-hook: bridge register=%d commentCall=%d openPanel=%d",
+                      gOrigBridgeRegister != NULL, gOrigCommentCallHandler != NULL, gOrigOpenCommentPanel != NULL);
+            }
         }
     }
     APFudaiDumpProtocols();
@@ -2065,7 +2126,7 @@ __attribute__((constructor)) static void DYYYAPFixInit(void) {
     gLock = [[NSLock alloc] init];
 
     NSString *app = [[NSBundle mainBundle] bundleIdentifier];
-    APLog(@"==== DYYYAPFix v3.47 boot app=%@ ====", app);
+    APLog(@"==== DYYYAPFix v3.48 boot app=%@ ====", app);
     if (![app isEqualToString:@"com.ss.iphone.ugc.Aweme"]) return;
 
     APScanAll("ctor");
