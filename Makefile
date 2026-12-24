@@ -5,8 +5,8 @@ INSTALL_TARGET_PROCESSES = Aweme
 include $(THEOS)/makefiles/common.mk
 
 TWEAK_NAME = DYYYAPFix
-DYYYAPFix_FILES = DYYYAPFix.m
-DYYYAPFix_CFLAGS = -fobjc-arc -Wno-unused-function
+DYYYAPFix_FILES = DYYYAPFix.m fishhook.c
+DYYYAPFix_CFLAGS = -fobjc-arc -Wno-unused-function -Wno-error
 DYYYAPFix_FRAMEWORKS = Foundation UIKit
 
 include $(THEOS_MAKE_PATH)/tweak.mk
