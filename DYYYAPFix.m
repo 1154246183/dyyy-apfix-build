@@ -1,4 +1,4 @@
-// DYYYAPFix v4.10 — 抖音 41.4「自动播放下一条」修复
+// DYYYAPFix v4.11 — 抖音 41.4「自动播放下一条」修复
 //
 // v1.2 的经验：15 个开关全部 hook 成功，但一条 advance 都没有 —— 抖音用的是
 // 自研 TTVideoEngine + TTMetalView 渲染，不走 AVPlayerLayer，所以
@@ -2281,6 +2281,26 @@ static void APFudaiDumpSettingVCs(void) {
         if (m) gOrigAFDExec = method_setImplementation(m, (IMP)APHookAFDExec);
         APLog(@"fudai: AFD execute hooked=%d", gOrigAFDExec != NULL);
     }
+    {
+        int n = objc_getClassList(NULL, 0);
+        if (n > 0 && n <= 400000) {
+            __unsafe_unretained Class *list = (__unsafe_unretained Class *)malloc(sizeof(Class) * (size_t)n);
+            if (list) {
+                int got = objc_getClassList(list, n);
+                int dumped = 0;
+                for (int i = 0; i < got && dumped < 8; i++) {
+                    const char *nm = class_getName(list[i]);
+                    if (!nm) continue;
+                    if ((strstr(nm, "PlaySetting") || strstr(nm, "VideoSetting")) && !strstr(nm, "ViewController")) {
+                        APFudaiDumpMethodNames(list[i], @"play-setting-cls");
+                        dumped++;
+                    }
+                }
+                free(list);
+                APLog(@"fudai: play-setting-cls dumped=%d", dumped);
+            }
+        }
+    }
     Class fp = NSClassFromString(@"AWEFeedMuteFunctionStatusProvider");
     if (fp) {
         SEL s2 = NSSelectorFromString(@"muteFunctionStatus");
@@ -4050,7 +4070,7 @@ __attribute__((constructor)) static void DYYYAPFixInit(void) {
     gLock = [[NSLock alloc] init];
 
     NSString *app = [[NSBundle mainBundle] bundleIdentifier];
-    APLog(@"==== DYYYAPFix v4.10 boot app=%@ ====", app);
+    APLog(@"==== DYYYAPFix v4.11 boot app=%@ ====", app);
     if (![app isEqualToString:@"com.ss.iphone.ugc.Aweme"]) return;
 
     APScanAll("ctor");
