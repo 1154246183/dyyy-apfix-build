@@ -1,4 +1,4 @@
-// DYYYAPFix v4.06 — 抖音 41.4「自动播放下一条」修复
+// DYYYAPFix v4.07 — 抖音 41.4「自动播放下一条」修复
 //
 // v1.2 的经验：15 个开关全部 hook 成功，但一条 advance 都没有 —— 抖音用的是
 // 自研 TTVideoEngine + TTMetalView 渲染，不走 AVPlayerLayer，所以
@@ -2218,6 +2218,59 @@ static OSStatus APFudaiAUInit(AudioUnit u) {
     return gOrigAUInit ? gOrigAUInit(u) : -1;
 }
 
+// v4.07: 探测抖音自带「开启抖音时默认静音」的实现（类名 + NSUserDefaults 写入）
+static void APFudaiDumpMuteClassNames(void) {
+    static BOOL done = NO;
+    if (done) return;
+    done = YES;
+    int n = objc_getClassList(NULL, 0);
+    if (n <= 0 || n > 400000) return;
+    __unsafe_unretained Class *list = (__unsafe_unretained Class *)malloc(sizeof(Class) * (size_t)n);
+    if (!list) return;
+    int got = objc_getClassList(list, n);
+    NSMutableArray<NSString *> *names = [NSMutableArray array];
+    for (int i = 0; i < got && names.count < 200; i++) {
+        const char *nm = class_getName(list[i]);
+        if (!nm) continue;
+        if (strstr(nm, "Mute") || strstr(nm, "mute") || strstr(nm, "Silent") || strstr(nm, "silent")) {
+            [names addObject:[NSString stringWithUTF8String:nm]];
+        }
+    }
+    free(list);
+    NSString *joined = [names componentsJoinedByString:@","];
+    if (joined.length > 1800) joined = [joined substringToIndex:1800];
+    APLog(@"fudai: mute classes(%ld)=%@", (long)names.count, joined);
+}
+
+static IMP gOrigUDSsetBool = NULL;
+static IMP gOrigUDSsetObj = NULL;
+static BOOL APFudaiInterestKey(NSString *key) {
+    if (![key isKindOfClass:[NSString class]] || !key.length) return NO;
+    NSString *l = key.lowercaseString;
+    return [l rangeOfString:@"mute"].location != NSNotFound || [l rangeOfString:@"silent"].location != NSNotFound ||
+           [l rangeOfString:@"volume"].location != NSNotFound || [l containsString:@"play_setting"] ||
+           [l containsString:@"play_setting"];
+}
+static void APHookUDSsetBool(id self, SEL _cmd, BOOL v, id key) {
+    if (APFudaiInterestKey(key)) APLog(@"fudai: defaults setBool %@=%d", key, (int)v);
+    if (gOrigUDSsetBool) ((void (*)(id, SEL, BOOL, id))gOrigUDSsetBool)(self, _cmd, v, key);
+}
+static void APHookUDSsetObj(id self, SEL _cmd, id val, id key) {
+    if (APFudaiInterestKey(key)) APLog(@"fudai: defaults setObject %@=%@", key, val);
+    if (gOrigUDSsetObj) ((void (*)(id, SEL, id, id))gOrigUDSsetObj)(self, _cmd, val, key);
+}
+static void APFudaiInstallDefaultsHooks(void) {
+    static BOOL done = NO;
+    if (done) return;
+    done = YES;
+    Class c = NSClassFromString(@"NSUserDefaults");
+    Method m = class_getInstanceMethod(c, NSSelectorFromString(@"setBool:forKey:"));
+    if (m) gOrigUDSsetBool = method_setImplementation(m, (IMP)APHookUDSsetBool);
+    Method m2 = class_getInstanceMethod(c, NSSelectorFromString(@"setObject:forKey:"));
+    if (m2) gOrigUDSsetObj = method_setImplementation(m2, (IMP)APHookUDSsetObj);
+    APLog(@"fudai: defaults hooks bool=%d obj=%d", gOrigUDSsetBool != NULL, gOrigUDSsetObj != NULL);
+}
+
 static void APFudaiInstallAudioHooks(void) {
     static BOOL done = NO;
     if (done) return;
@@ -3902,7 +3955,7 @@ __attribute__((constructor)) static void DYYYAPFixInit(void) {
     gLock = [[NSLock alloc] init];
 
     NSString *app = [[NSBundle mainBundle] bundleIdentifier];
-    APLog(@"==== DYYYAPFix v4.06 boot app=%@ ====", app);
+    APLog(@"==== DYYYAPFix v4.07 boot app=%@ ====", app);
     if (![app isEqualToString:@"com.ss.iphone.ugc.Aweme"]) return;
 
     APScanAll("ctor");
@@ -3920,6 +3973,8 @@ __attribute__((constructor)) static void DYYYAPFixInit(void) {
                      APFudaiInstallSessionHooks();
                      APFudaiInstallAVPlayerHook();
                      APFudaiInstallAudioEngineHook();
+                     APFudaiDumpMuteClassNames();
+                     APFudaiInstallDefaultsHooks();
                      APFudaiInstallMutePlaybackHook();
 
                      [[NSNotificationCenter defaultCenter]
