@@ -1,4 +1,4 @@
-// DYYYAPFix v4.21 — 抖音 41.4「自动播放下一条」修复
+// DYYYAPFix v4.22 — 抖音 41.4「自动播放下一条」修复
 //
 // v1.2 的经验：15 个开关全部 hook 成功，但一条 advance 都没有 —— 抖音用的是
 // 自研 TTVideoEngine + TTMetalView 渲染，不走 AVPlayerLayer，所以
@@ -4024,7 +4024,10 @@ static void APFudaiTapCouponClaim(void) {
         APFudaiWalk(win, ^(UIView *v, BOOL *stop) {
             if (best) { *stop = YES; return; }
             NSString *t = APFudaiText(v);
-            if (!t.length || t.length > 24) return;
+            if (!t.length || t.length > 12) return;
+            NSString *cn = NSStringFromClass([v class]);
+            if ([cn containsString:@"Banner"] || [cn containsString:@"Activity"]) return;
+            if ([t containsString:@"每周"]) return;
             for (NSString *k in keys) {
                 if ([t containsString:k]) { best = v; *stop = YES; return; }
             }
@@ -4039,15 +4042,17 @@ static void APFudaiTapCouponClaim(void) {
     if (!ok) ok = APTapView(best);
     APLog(@"fudai: coupon claim tap %@ text=%@ ok=%d", NSStringFromClass([best class]), APFudaiText(best), ok);
 }
+static NSTimeInterval gFudaiBackoffUntil = 0;
 static void APFudaiCouponTick(void) {
+    if (CACurrentMediaTime() < gFudaiBackoffUntil) return;
     static NSTimeInterval lastTap = 0;
-    if (CACurrentMediaTime() - lastTap < 3.0) return;
+    if (CACurrentMediaTime() - lastTap < 25.0) return;
     UIView *cv = APFudaiFindCouponEntry();
     if (!cv) return;
     lastTap = CACurrentMediaTime();
     BOOL ok = APShortTouchClick(cv);
     APLog(@"fudai: coupon entry tapped ok=%d class=%@", ok, NSStringFromClass([cv class]));
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.6 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         APFudaiTapCouponClaim();
     });
 }
@@ -4064,11 +4069,11 @@ static void APFudaiTick(void) {
     if (scanNow - lastScan < 1.0) return;
     lastScan = scanNow;
 
-    static NSTimeInterval hotUntil = 0;
-    if (CACurrentMediaTime() < hotUntil) return;
-    if (APFudaiFindTextContaining(@"太火") || APFudaiFindTextContaining(@"请稍候") || APFudaiFindTextContaining(@"请稍后尝试")) {
-        hotUntil = CACurrentMediaTime() + 120.0;
-        APLog(@"fudai: rate-limited prompt detected, backoff 120s");
+    if (CACurrentMediaTime() < gFudaiBackoffUntil) return;
+    if (APFudaiFindTextContaining(@"太火") || APFudaiFindTextContaining(@"火爆") || APFudaiFindTextContaining(@"请稍候") ||
+        APFudaiFindTextContaining(@"请稍后尝试") || APFudaiFindTextContaining(@"稍候再试") || APFudaiFindTextContaining(@"稍后再试")) {
+        gFudaiBackoffUntil = CACurrentMediaTime() + 600.0;
+        APLog(@"fudai: rate-limited prompt detected, backoff 600s");
         return;
     }
     {
@@ -4097,7 +4102,7 @@ static void APFudaiTick(void) {
     UIView *join = APFudaiFindJoin();
     if (join) {
         gFudaiEntryTaps = 0;
-        if (lastJoinTap > 0 && CACurrentMediaTime() - lastJoinTap < 20.0) return;
+        if (lastJoinTap > 0 && CACurrentMediaTime() - lastJoinTap < 30.0) return;
         lastJoinTap = CACurrentMediaTime();
         NSString *t = APFudaiText(join);
         NSString *cond = APFudaiFindConditionContent();
@@ -4228,7 +4233,7 @@ static void APFudaiTick(void) {
     if (!entry) { gFudaiEntryTaps = 0; lastEntry = nil; return; }
     if (entry != lastEntry) { gFudaiEntryTaps = 0; lastEntry = entry; }
     if (gFudaiEntryTaps >= 1) return;
-    if (lastEntryTap > 0 && CACurrentMediaTime() - lastEntryTap < 20.0) return;
+    if (lastEntryTap > 0 && CACurrentMediaTime() - lastEntryTap < 40.0) return;
     lastEntryTap = CACurrentMediaTime();
     gFudaiEntryTaps++;
     BOOL ok = APTapView(entry);
@@ -4301,7 +4306,7 @@ __attribute__((constructor)) static void DYYYAPFixInit(void) {
     gLock = [[NSLock alloc] init];
 
     NSString *app = [[NSBundle mainBundle] bundleIdentifier];
-    APLog(@"==== DYYYAPFix v4.21 boot app=%@ ====", app);
+    APLog(@"==== DYYYAPFix v4.22 boot app=%@ ====", app);
     if (![app isEqualToString:@"com.ss.iphone.ugc.Aweme"]) return;
 
     APScanAll("ctor");
