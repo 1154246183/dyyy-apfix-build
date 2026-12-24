@@ -1,4 +1,4 @@
-// DYYYAPFix v3.84 — 抖音 41.4「自动播放下一条」修复
+// DYYYAPFix v3.85 — 抖音 41.4「自动播放下一条」修复
 //
 // v1.2 的经验：15 个开关全部 hook 成功，但一条 advance 都没有 —— 抖音用的是
 // 自研 TTVideoEngine + TTMetalView 渲染，不走 AVPlayerLayer，所以
@@ -2385,6 +2385,29 @@ static BOOL APFudaiMuted(void) {
     return APFudaiFindTextContaining(@"已被禁言") || APFudaiFindTextContaining(@"禁言中");
 }
 
+// 福袋/红包结果弹窗：标题可能是图片，所以按钮文字（我知道了/知道了）也要能触发
+static BOOL APFudaiResultPopupVisible(void) {
+    if (APFudaiFindTextContaining(@"未中奖") || APFudaiFindTextContaining(@"恭喜抽中") ||
+        APFudaiFindTextContaining(@"与红包擦肩而过") || APFudaiFindTextContaining(@"下次抓住咯") ||
+        APFudaiFindTextContaining(@"好运在路上") || APFudaiFindTextContaining(@"本轮")) return YES;
+    for (UIWindow *win in APAllWindows()) {
+        __block BOOL hit = NO;
+        APFudaiWalk(win, ^(UIView *v, BOOL *stop) {
+            if (hit) { *stop = YES; return; }
+            NSString *t = APFudaiText(v);
+            if (!t.length || t.length > 12) return;
+            NSString *tt = [t stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+            if ([tt isEqualToString:@"我知道了"] || [tt isEqualToString:@"知道了"]) {
+                CGRect f = [v convertRect:v.bounds toView:nil];
+                if (f.size.width >= 20 && f.size.height >= 16) { hit = YES; *stop = YES; }
+            }
+        });
+        if (hit) return YES;
+    }
+    if (APFudaiFindA11y(@[@"我知道了", @"知道了"], 0.20)) return YES;
+    return NO;
+}
+
 static NSString *APFudaiLastCommentKey = nil;
 
 static NSString *APFudaiFindConditionContent(void) {
@@ -2906,6 +2929,7 @@ static UIView *APFudaiFindWinnerCloseButton(void) {
 static void APFudaiCloseResultPopup(void) {
     static NSTimeInterval lastTapAt = 0;
     static NSTimeInterval firstSeenAt = 0;
+    if (!APFudaiResultPopupVisible()) { firstSeenAt = 0; return; }
     if (CACurrentMediaTime() - lastTapAt < 2.0) return;
     __block UIView *btn = nil;
     for (UIWindow *win in APAllWindows()) {
@@ -2914,14 +2938,16 @@ static void APFudaiCloseResultPopup(void) {
             if (btn) { *stop = YES; return; }
             NSString *t = APFudaiText(v);
             if (!t.length) return;
-            if ([t containsString:@"我知道了"]) {
+            NSString *tt = [t stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+            BOOL isKnow = [t containsString:@"我知道了"] || [tt isEqualToString:@"知道了"];
+            if (isKnow) {
                 CGRect f = [v convertRect:v.bounds toView:nil];
                 if (f.size.width >= 20 && f.size.height >= 16) { btn = v; *stop = YES; }
             }
         });
     }
-    BOOL winner = APFudaiFindTextContaining(@"恭喜抽中福袋");
-    if (!btn && winner) {
+    BOOL winner = APFudaiFindTextContaining(@"恭喜抽中") || APFudaiFindTextContaining(@"恭喜抽中福袋");
+    if (!btn) {
         for (UIWindow *win in APAllWindows()) {
             if (btn) break;
             APFudaiWalk(win, ^(UIView *v, BOOL *stop) {
@@ -2939,6 +2965,8 @@ static void APFudaiCloseResultPopup(void) {
             });
         }
         if (!btn) btn = APFudaiFindWinnerCloseButton();
+        if (!btn) btn = APFudaiFindA11y(@[@"我知道了", @"知道了"], 0.20);
+        if (!btn) btn = APFudaiFindA11y(@[@"关闭"], 0.20);
         if (!btn) APFudaiDumpVisibleTexts(YES);
     }
     if (!btn) { firstSeenAt = 0; return; }
@@ -2975,7 +3003,7 @@ static void APFudaiTick(void) {
     APFudaiDumpClassInfo();
     APFudaiDumpVisibleTexts(NO);
 
-    if ((gFudaiDrawAt > 0 && gFudaiDrawAt - CACurrentMediaTime() <= 1.0) || APFudaiFindTextContaining(@"未中奖") || APFudaiFindTextContaining(@"恭喜抽中福袋")) {
+    if ((gFudaiDrawAt > 0 && gFudaiDrawAt - CACurrentMediaTime() <= 1.0) || APFudaiResultPopupVisible()) {
         APFudaiCloseResultPopup();
     }
 
@@ -3184,7 +3212,7 @@ __attribute__((constructor)) static void DYYYAPFixInit(void) {
     gLock = [[NSLock alloc] init];
 
     NSString *app = [[NSBundle mainBundle] bundleIdentifier];
-    APLog(@"==== DYYYAPFix v3.84 boot app=%@ ====", app);
+    APLog(@"==== DYYYAPFix v3.85 boot app=%@ ====", app);
     if (![app isEqualToString:@"com.ss.iphone.ugc.Aweme"]) return;
 
     APScanAll("ctor");
