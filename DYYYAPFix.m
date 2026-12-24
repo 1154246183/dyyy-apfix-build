@@ -36,6 +36,7 @@ static BOOL gFudaiPreWarned;
 static BOOL gFudaiEndWarned;
 static BOOL gFudaiSecondWarned;
 static BOOL gFudaiTenWarned;
+static NSInteger gFudaiEntryTaps;
 static NSString *gFudaiDrawId;
 static void APFudaiRestoreVolume(void);
 static void APInstallEngineHook(void);
@@ -1267,6 +1268,7 @@ static BOOL APShortTouchClick(UIView *view) {
                         gFudaiEndWarned = NO;
                         gFudaiSecondWarned = NO;
                         gFudaiTenWarned = NO;
+                        gFudaiEntryTaps = 0;
                         APFudaiRestoreVolume();
                     }
                     gFudaiDrawAt = CACurrentMediaTime() + (draw - cur);
@@ -2451,13 +2453,13 @@ static void APFudaiCloseResultPopup(void) {
     lastTapAt = CACurrentMediaTime();
     BOOL lynxOK = APFudaiLynxTap(btn);
     if (!lynxOK) APTapView(btn);
+    gFudaiEntryTaps = 0;
     APLog(@"fudai: close popup %@ text=%@ lynx=%d", NSStringFromClass([btn class]), APFudaiText(btn), lynxOK);
 }
 
 static void APFudaiTick(void) {
     static NSTimeInterval lastEntryTap = 0;
     static NSTimeInterval lastJoinTap = 0;
-    static NSInteger entryTaps = 0;
     static UIView *lastEntry = nil;
     static NSTimeInterval lastScan = 0;
 
@@ -2480,7 +2482,7 @@ static void APFudaiTick(void) {
 
     UIView *join = APFudaiFindJoin();
     if (join) {
-        entryTaps = 0;
+        gFudaiEntryTaps = 0;
         if (lastJoinTap > 0 && CACurrentMediaTime() - lastJoinTap < 8.0) return;
         lastJoinTap = CACurrentMediaTime();
         NSString *t = APFudaiText(join);
@@ -2607,14 +2609,14 @@ static void APFudaiTick(void) {
     APFudaiDiag(NO, entry != nil);
     APFudaiDumpTree();
     APFudaiDumpA11y();
-    if (!entry) { entryTaps = 0; lastEntry = nil; return; }
-    if (entry != lastEntry) { entryTaps = 0; lastEntry = entry; }
-    if (entryTaps >= 3) return;
+    if (!entry) { gFudaiEntryTaps = 0; lastEntry = nil; return; }
+    if (entry != lastEntry) { gFudaiEntryTaps = 0; lastEntry = entry; }
+    if (gFudaiEntryTaps >= 3) return;
     if (lastEntryTap > 0 && CACurrentMediaTime() - lastEntryTap < 8.0) return;
     lastEntryTap = CACurrentMediaTime();
-    entryTaps++;
+    gFudaiEntryTaps++;
     BOOL ok = APTapView(entry);
-    APLog(@"fudai: tap entry #%ld %@ ok=%d", (long)entryTaps, NSStringFromClass([entry class]), ok);
+    APLog(@"fudai: tap entry #%ld %@ ok=%d", (long)gFudaiEntryTaps, NSStringFromClass([entry class]), ok);
 }
 
 #pragma mark - 时间轮询（不依赖任何通知）
