@@ -1,4 +1,4 @@
-// DYYYAPFix v3.54 — 抖音 41.4「自动播放下一条」修复
+// DYYYAPFix v3.55 — 抖音 41.4「自动播放下一条」修复
 //
 // v1.2 的经验：15 个开关全部 hook 成功，但一条 advance 都没有 —— 抖音用的是
 // 自研 TTVideoEngine + TTMetalView 渲染，不走 AVPlayerLayer，所以
@@ -2259,30 +2259,32 @@ static void APFudaiTick(void) {
         NSString *t = APFudaiText(join);
         NSString *cond = APFudaiFindConditionContent();
         APLog(@"fudai: join cond=%@ bridge=%d block=%d", cond ?: @"?", gBridgeHandler != nil, gCommentCallBlock != nil);
-        // 每个福袋（lottery_id + 文案）只发一次评论，避免刷屏被判禁言
-        if (cond && !APFudaiConditionDone() && !APFudaiMuted()) {
-            NSString *key = [NSString stringWithFormat:@"%@|%@", gFudaiDrawId ?: @"", cond ?: @""];
-            if (![APFudaiLastCommentKey isEqualToString:key]) {
-                APFudaiLastCommentKey = key;
-                BOOL viaBridge = APFudaiSendCommentViaBridge(join, cond);
-                BOOL sent = viaBridge ? YES : APSendLotteryComment(cond);
-                APLog(@"fudai: one-shot comment sent=%d viaBridge=%d key=%@", sent, viaBridge, key);
-            }
-        } else if (APFudaiMuted()) {
+        // 只通过按钮自身的 Lynx tap 触发评论/参与，不直接调评论 API（避免刷屏被禁言）
+        if (APFudaiMuted()) {
             static BOOL loggedMuted = NO;
             if (!loggedMuted) { loggedMuted = YES; APLog(@"fudai: muted detected, skip comment"); }
         }
-        if ([t containsString:@"参与福袋"] || APFudaiConditionDone()) {
+        {
             static NSString *lastLynxTapKey = nil;
             static NSInteger lynxTapCount = 0;
+            static NSTimeInterval firstLynxTapAt = 0;
             static NSTimeInterval lastLynxTapAt = 0;
             NSString *lkey = [NSString stringWithFormat:@"%@|%@", gFudaiDrawId ?: @"", t ?: @""];
-            if (![lastLynxTapKey isEqualToString:lkey]) { lastLynxTapKey = lkey; lynxTapCount = 0; }
-            if (lynxTapCount < 3 && (lastLynxTapAt == 0 || CACurrentMediaTime() - lastLynxTapAt > 4.0)) {
+            if (![lastLynxTapKey isEqualToString:lkey]) {
+                lastLynxTapKey = lkey;
+                lynxTapCount = 0;
+                firstLynxTapAt = CACurrentMediaTime();
+            }
+            BOOL isCommentBtn = [t containsString:@"发送评论"];
+            BOOL canTap = YES;
+            if (isCommentBtn && (APFudaiMuted() || APFudaiConditionDone())) canTap = NO;
+            BOOL timeOK = (lastLynxTapAt == 0 || CACurrentMediaTime() - lastLynxTapAt > 6.0);
+            BOOL retryOK = (lynxTapCount == 0) || (lynxTapCount < 2 && CACurrentMediaTime() - firstLynxTapAt > 20.0);
+            if (canTap && timeOK && retryOK) {
                 lynxTapCount++;
                 lastLynxTapAt = CACurrentMediaTime();
                 BOOL lt = APFudaiLynxTap(join);
-                APLog(@"fudai: lynxtap attempt %ld ok=%d", (long)lynxTapCount, lt);
+                APLog(@"fudai: lynxtap key=%@ attempt %ld ok=%d", lkey, (long)lynxTapCount, lt);
                 if (lt && [t containsString:@"参与福袋"]) APFudaiMuteForDraw();
             }
         }
@@ -2454,7 +2456,7 @@ __attribute__((constructor)) static void DYYYAPFixInit(void) {
     gLock = [[NSLock alloc] init];
 
     NSString *app = [[NSBundle mainBundle] bundleIdentifier];
-    APLog(@"==== DYYYAPFix v3.54 boot app=%@ ====", app);
+    APLog(@"==== DYYYAPFix v3.55 boot app=%@ ====", app);
     if (![app isEqualToString:@"com.ss.iphone.ugc.Aweme"]) return;
 
     APScanAll("ctor");
