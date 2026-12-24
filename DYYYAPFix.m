@@ -1,4 +1,4 @@
-// DYYYAPFix v3.63 — 抖音 41.4「自动播放下一条」修复
+// DYYYAPFix v3.64 — 抖音 41.4「自动播放下一条」修复
 //
 // v1.2 的经验：15 个开关全部 hook 成功，但一条 advance 都没有 —— 抖音用的是
 // 自研 TTVideoEngine + TTMetalView 渲染，不走 AVPlayerLayer，所以
@@ -1549,7 +1549,7 @@ static NSArray<NSString *> *APFudaiJoinKeys(void) {
                  APU8S(kU8_Join5), APU8S(kU8_Join6), APU8S(kU8_Join7), APU8S(kU8_Join8),
                  APU8S(kU8_Join9), APU8S(kU8_Join10), APU8S(kU8_Join11), APU8S(kU8_Join12),
                  APU8S(kU8_Join13), APU8S(kU8_Join14), APU8S(kU8_Join15), APU8S(kU8_Join16),
-                 APU8S(kU8_Join17)];
+                 APU8S(kU8_Join17), @"去发表评论", @"发表评论", @"去评论"];
     });
     return keys;
 }
@@ -2605,7 +2605,7 @@ static void APFudaiTick(void) {
                 lynxTapCount = 0;
                 firstLynxTapAt = CACurrentMediaTime();
             }
-            BOOL isCommentBtn = [t containsString:@"发送评论"];
+            BOOL isCommentBtn = ([t containsString:@"发送评论"] || [t containsString:@"发表评论"] || [t containsString:@"去评论"]);
             BOOL canTap = YES;
             if (isCommentBtn && APFudaiMuted()) canTap = NO;
             BOOL timeOK = (lastLynxTapAt == 0 || CACurrentMediaTime() - lastLynxTapAt > 6.0);
@@ -2786,7 +2786,7 @@ __attribute__((constructor)) static void DYYYAPFixInit(void) {
     gLock = [[NSLock alloc] init];
 
     NSString *app = [[NSBundle mainBundle] bundleIdentifier];
-    APLog(@"==== DYYYAPFix v3.63 boot app=%@ ====", app);
+    APLog(@"==== DYYYAPFix v3.64 boot app=%@ ====", app);
     if (![app isEqualToString:@"com.ss.iphone.ugc.Aweme"]) return;
 
     APScanAll("ctor");
