@@ -1,4 +1,4 @@
-// DYYYAPFix v4.00 — 抖音 41.4「自动播放下一条」修复
+// DYYYAPFix v4.01 — 抖音 41.4「自动播放下一条」修复
 //
 // v1.2 的经验：15 个开关全部 hook 成功，但一条 advance 都没有 —— 抖音用的是
 // 自研 TTVideoEngine + TTMetalView 渲染，不走 AVPlayerLayer，所以
@@ -2106,7 +2106,7 @@ static void APFudaiInstallAVPlayerHook(void) {
     APLog(@"fudai: AVPlayer alloc hooked=%d", gOrigAVPAlloc != NULL);
 }
 
-static struct rebinding gAudioRebinds[13];
+static struct rebinding gAudioRebinds[14];
 static void *gReboundImgs[512];
 static int gReboundImgCount = 0;
 
@@ -2129,7 +2129,7 @@ static void APFudaiRebindNewImages(void) {
         if (!h || APFudaiImgSeen(h)) continue;
         if (gReboundImgCount >= 512) return;
         intptr_t slide = _dyld_get_image_vmaddr_slide(i);
-        int rc = rebind_symbols_image(h, slide, gAudioRebinds, 13);
+        int rc = rebind_symbols_image(h, slide, gAudioRebinds, 14);
         gReboundImgs[gReboundImgCount++] = h;
         APLog(@"fudai: rebind new image rc=%d %s", rc, nm);
     }
@@ -2206,11 +2206,23 @@ static OSStatus APFudaiAQNewOutput(const AudioStreamBasicDescription *fmt, Audio
     return st;
 }
 
+// v4.01: 拦截 AudioUnitInitialize —— 静音期间拒绝重新初始化，让引擎无法重启音频
+static OSStatus (*gOrigAUInit)(AudioUnit) = NULL;
+static OSStatus APFudaiAUInit(AudioUnit u) {
+    static NSTimeInterval lastL = 0;
+    if (CACurrentMediaTime() - lastL > 1.0) {
+        lastL = CACurrentMediaTime();
+        APLog(@"fudai: AU init muted=%d unit=%p", (int)gFudaiVolumeMuted, u);
+    }
+    if (gFudaiVolumeMuted) return -4;
+    return gOrigAUInit ? gOrigAUInit(u) : -1;
+}
+
 static void APFudaiInstallAudioHooks(void) {
     static BOOL done = NO;
     if (done) return;
     done = YES;
-    struct rebinding rb[13] = {
+    struct rebinding rb[14] = {
         {"AudioUnitRender", (void *)APFudaiAURender, (void **)&gOrigAURender},
         {"AudioQueueEnqueueBuffer", (void *)APFudaiAQEnqueue, (void **)&gOrigAQEnqueue},
         {"AudioUnitSetProperty", (void *)APFudaiAUSetProperty, (void **)&gOrigAUSetProperty},
@@ -2224,9 +2236,10 @@ static void APFudaiInstallAudioHooks(void) {
         {"AudioQueueStart", (void *)APFudaiAQStart, (void **)&gOrigAQStart},
         {"AudioQueueStop", (void *)APFudaiAQStop, (void **)&gOrigAQStop},
         {"AudioQueueNewOutput", (void *)APFudaiAQNewOutput, (void **)&gOrigAQNewOutput},
+        {"AudioUnitInitialize", (void *)APFudaiAUInit, (void **)&gOrigAUInit},
     };
     memcpy(gAudioRebinds, rb, sizeof(rb));
-    int rc = rebind_symbols(rb, 13);
+    int rc = rebind_symbols(rb, 14);
     uint32_t in = _dyld_image_count();
     for (uint32_t i = 0; i < in; i++) {
         const char *nm = _dyld_get_image_name(i);
@@ -2772,6 +2785,12 @@ static void APFudaiMuteKeeper(void) {
         id obj = d[@"obj"];
         @try { if ([obj respondsToSelector:NSSelectorFromString(@"setVolume:")]) [obj setValue:@(0.0f) forKey:@"volume"]; } @catch (NSException *e) {}
         @try { if ([obj respondsToSelector:NSSelectorFromString(@"setMuted:")]) [obj setValue:@YES forKey:@"muted"]; } @catch (NSException *e) {}
+    }
+    for (int i = 0; i < gAUUnitCount; i++) {
+        if (CACurrentMediaTime() - gAULastActive[i] < 1.5) {
+            OSStatus st = APFudaiAUStop(gAUUnits[i]);
+            gAURunning[i] = (st == noErr) ? 1 : 0;
+        }
     }
 }
 
@@ -3808,7 +3827,7 @@ __attribute__((constructor)) static void DYYYAPFixInit(void) {
     gLock = [[NSLock alloc] init];
 
     NSString *app = [[NSBundle mainBundle] bundleIdentifier];
-    APLog(@"==== DYYYAPFix v4.00 boot app=%@ ====", app);
+    APLog(@"==== DYYYAPFix v4.01 boot app=%@ ====", app);
     if (![app isEqualToString:@"com.ss.iphone.ugc.Aweme"]) return;
 
     APScanAll("ctor");
