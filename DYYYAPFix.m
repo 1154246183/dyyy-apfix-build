@@ -1,4 +1,4 @@
-// DYYYAPFix v3.79 — 抖音 41.4「自动播放下一条」修复
+// DYYYAPFix v3.80 — 抖音 41.4「自动播放下一条」修复
 //
 // v1.2 的经验：15 个开关全部 hook 成功，但一条 advance 都没有 —— 抖音用的是
 // 自研 TTVideoEngine + TTMetalView 渲染，不走 AVPlayerLayer，所以
@@ -1880,15 +1880,55 @@ static OSStatus APFudaiAQEnqueue(AudioQueueRef aq, AudioQueueBufferRef buf, UInt
         memset(buf->mAudioData, 0, buf->mAudioDataByteSize);
     return gOrigAQEnqueue ? gOrigAQEnqueue(aq, buf, nd, pd) : -1;
 }
+typedef struct { AudioUnit unit; AURenderCallback proc; void *refCon; } APRendEntry;
+static APRendEntry gRendEntries[32];
+static int gRendCount = 0;
+static OSStatus (*gOrigAUSetProperty)(AudioUnit, AudioUnitPropertyID, AudioUnitScope, AudioUnitElement, const void *, UInt32) = NULL;
+
+static APRendEntry *APFindRend(AudioUnit u) {
+    for (int i = 0; i < gRendCount; i++) if (gRendEntries[i].unit == u) return &gRendEntries[i];
+    return NULL;
+}
+static OSStatus APFudaiRenderCallback(void *inRefCon, AudioUnitRenderActionFlags *ioActionFlags,
+                                      const AudioTimeStamp *inTimeStamp, UInt32 inBusNumber,
+                                      UInt32 inNumberFrames, AudioBufferList *ioData) {
+    APRendEntry *e = APFindRend((AudioUnit)inRefCon);
+    if (!e || !e->proc) return -1;
+    OSStatus st = e->proc(e->refCon, ioActionFlags, inTimeStamp, inBusNumber, inNumberFrames, ioData);
+    if (gFudaiVolumeMuted && ioData) {
+        for (UInt32 i = 0; i < ioData->mNumberBuffers; i++) {
+            AudioBuffer *b = &ioData->mBuffers[i];
+            if (b->mData && b->mDataByteSize) memset(b->mData, 0, b->mDataByteSize);
+        }
+    }
+    return st;
+}
+static OSStatus APFudaiAUSetProperty(AudioUnit unit, AudioUnitPropertyID pid, AudioUnitScope scope,
+                                     AudioUnitElement el, const void *data, UInt32 size) {
+    if (pid == kAudioUnitProperty_SetRenderCallback && data && size >= sizeof(AURenderCallbackStruct)) {
+        const AURenderCallbackStruct *cbs = (const AURenderCallbackStruct *)data;
+        APRendEntry *e = APFindRend(unit);
+        if (!e) { if (gRendCount >= 32) return gOrigAUSetProperty(unit, pid, scope, el, data, size); e = &gRendEntries[gRendCount++]; }
+        e->unit = unit; e->proc = cbs->inputProc; e->refCon = cbs->inputProcRefCon;
+        AURenderCallbackStruct nc = *cbs;
+        nc.inputProc = APFudaiRenderCallback;
+        nc.inputProcRefCon = (void *)unit;
+        APLog(@"fudai: AU render callback hooked unit=%p", unit);
+        return gOrigAUSetProperty(unit, pid, scope, el, &nc, sizeof(nc));
+    }
+    return gOrigAUSetProperty(unit, pid, scope, el, data, size);
+}
+
 static void APFudaiInstallAudioHooks(void) {
     static BOOL done = NO;
     if (done) return;
     done = YES;
-    struct rebinding rb[2] = {
+    struct rebinding rb[3] = {
         {"AudioUnitRender", (void *)APFudaiAURender, (void **)&gOrigAURender},
         {"AudioQueueEnqueueBuffer", (void *)APFudaiAQEnqueue, (void **)&gOrigAQEnqueue},
+        {"AudioUnitSetProperty", (void *)APFudaiAUSetProperty, (void **)&gOrigAUSetProperty},
     };
-    int rc = rebind_symbols(rb, 2);
+    int rc = rebind_symbols(rb, 3);
     APLog(@"fudai: audio hooks install rc=%d au=%d aq=%d", rc, gOrigAURender != NULL, gOrigAQEnqueue != NULL);
 }
 
@@ -3069,7 +3109,7 @@ __attribute__((constructor)) static void DYYYAPFixInit(void) {
     gLock = [[NSLock alloc] init];
 
     NSString *app = [[NSBundle mainBundle] bundleIdentifier];
-    APLog(@"==== DYYYAPFix v3.79 boot app=%@ ====", app);
+    APLog(@"==== DYYYAPFix v3.80 boot app=%@ ====", app);
     if (![app isEqualToString:@"com.ss.iphone.ugc.Aweme"]) return;
 
     APScanAll("ctor");
