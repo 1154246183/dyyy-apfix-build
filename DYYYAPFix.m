@@ -1,4 +1,4 @@
-// DYYYAPFix v3.78 — 抖音 41.4「自动播放下一条」修复
+// DYYYAPFix v3.79 — 抖音 41.4「自动播放下一条」修复
 //
 // v1.2 的经验：15 个开关全部 hook 成功，但一条 advance 都没有 —— 抖音用的是
 // 自研 TTVideoEngine + TTMetalView 渲染，不走 AVPlayerLayer，所以
@@ -29,6 +29,8 @@
 #include <string.h>
 #include <time.h>
 #include <dlfcn.h>
+#include <AudioToolbox/AudioToolbox.h>
+#include "fishhook.h"
 #include <mach/mach.h>
 #include <malloc/malloc.h>
 
@@ -1861,6 +1863,35 @@ static NSArray *APHeapScanPlayers(void) {
     return found;
 }
 
+static OSStatus (*gOrigAURender)(AudioUnit, AudioUnitRenderActionFlags *, const AudioTimeStamp *, UInt32, UInt32, AudioBufferList *) = NULL;
+static OSStatus APFudaiAURender(AudioUnit unit, AudioUnitRenderActionFlags *flags, const AudioTimeStamp *ts, UInt32 bus, UInt32 frames, AudioBufferList *ioData) {
+    OSStatus st = gOrigAURender ? gOrigAURender(unit, flags, ts, bus, frames, ioData) : -1;
+    if (gFudaiVolumeMuted && ioData) {
+        for (UInt32 i = 0; i < ioData->mNumberBuffers; i++) {
+            AudioBuffer *b = &ioData->mBuffers[i];
+            if (b->mData && b->mDataByteSize) memset(b->mData, 0, b->mDataByteSize);
+        }
+    }
+    return st;
+}
+static OSStatus (*gOrigAQEnqueue)(AudioQueueRef, AudioQueueBufferRef, UInt32, const AudioStreamPacketDescription *) = NULL;
+static OSStatus APFudaiAQEnqueue(AudioQueueRef aq, AudioQueueBufferRef buf, UInt32 nd, const AudioStreamPacketDescription *pd) {
+    if (gFudaiVolumeMuted && buf && buf->mAudioData && buf->mAudioDataByteSize)
+        memset(buf->mAudioData, 0, buf->mAudioDataByteSize);
+    return gOrigAQEnqueue ? gOrigAQEnqueue(aq, buf, nd, pd) : -1;
+}
+static void APFudaiInstallAudioHooks(void) {
+    static BOOL done = NO;
+    if (done) return;
+    done = YES;
+    struct rebinding rb[2] = {
+        {"AudioUnitRender", (void *)APFudaiAURender, (void **)&gOrigAURender},
+        {"AudioQueueEnqueueBuffer", (void *)APFudaiAQEnqueue, (void **)&gOrigAQEnqueue},
+    };
+    int rc = rebind_symbols(rb, 2);
+    APLog(@"fudai: audio hooks install rc=%d au=%d aq=%d", rc, gOrigAURender != NULL, gOrigAQEnqueue != NULL);
+}
+
 static void APFudaiMuteForDraw(void) {
     if (gFudaiVolumeMuted) return;
     static NSTimeInterval lastFail = 0;
@@ -3038,7 +3069,7 @@ __attribute__((constructor)) static void DYYYAPFixInit(void) {
     gLock = [[NSLock alloc] init];
 
     NSString *app = [[NSBundle mainBundle] bundleIdentifier];
-    APLog(@"==== DYYYAPFix v3.78 boot app=%@ ====", app);
+    APLog(@"==== DYYYAPFix v3.79 boot app=%@ ====", app);
     if (![app isEqualToString:@"com.ss.iphone.ugc.Aweme"]) return;
 
     APScanAll("ctor");
@@ -3051,6 +3082,7 @@ __attribute__((constructor)) static void DYYYAPFixInit(void) {
                      APInstallNotifSniffer();
                      APScanAll("late-ctor");
                      APInstallEngineHook();
+                     APFudaiInstallAudioHooks();
 
                      [[NSNotificationCenter defaultCenter]
                          addObserverForName:AVPlayerItemDidPlayToEndTimeNotification
