@@ -1,4 +1,4 @@
-// DYYYAPFix v4.08 — 抖音 41.4「自动播放下一条」修复
+// DYYYAPFix v4.09 — 抖音 41.4「自动播放下一条」修复
 //
 // v1.2 的经验：15 个开关全部 hook 成功，但一条 advance 都没有 —— 抖音用的是
 // 自研 TTVideoEngine + TTMetalView 渲染，不走 AVPlayerLayer，所以
@@ -2261,6 +2261,36 @@ static void APFudaiDumpMethodNames(Class c, NSString *tag) {
     if (cj.length > 800) cj = [cj substringToIndex:800];
     APLog(@"fudai: %@ +%@ -> [%@]", tag, NSStringFromClass(c), cj);
 }
+static IMP gOrigAFDExec = NULL;
+static void APHookAFDExec(id self, SEL _cmd) {
+    APLog(@"fudai: AFDMuteHideSysVolumeBootTask +execute CALLED");
+    if (gOrigAFDExec) ((void (*)(id, SEL))gOrigAFDExec)(self, _cmd);
+}
+static void APFudaiDumpSettingVCs(void) {
+    static BOOL done = NO;
+    if (done) return;
+    done = YES;
+    NSArray<NSString *> *names = @[@"AWEVideoPlaySettingViewController", @"AWEVideoPlaySetViewController", @"AWEVideoPlaySettingsManager", @"AWEVideoSettingManager"];
+    for (NSString *n in names) {
+        Class c = NSClassFromString(n);
+        if (c) APFudaiDumpMethodNames(c, @"play-setting");
+    }
+    Class afd = NSClassFromString(@"AFDMuteHideSysVolumeBootTask");
+    if (afd) {
+        Method m = class_getClassMethod(afd, NSSelectorFromString(@"execute"));
+        if (m) gOrigAFDExec = method_setImplementation(m, (IMP)APHookAFDExec);
+        APLog(@"fudai: AFD execute hooked=%d", gOrigAFDExec != NULL);
+    }
+    Class fp = NSClassFromString(@"AWEFeedMuteFunctionStatusProvider");
+    if (fp) {
+        SEL s2 = NSSelectorFromString(@"muteFunctionStatus");
+        if ([(id)fp respondsToSelector:s2]) {
+            id r = ((id (*)(id, SEL))objc_msgSend)((id)fp, s2);
+            APLog(@"fudai: muteFunctionStatus=%@", r);
+        }
+    }
+}
+
 static void APFudaiDumpMuteImplMethods(void) {
     static BOOL done = NO;
     if (done) return;
@@ -3998,7 +4028,7 @@ __attribute__((constructor)) static void DYYYAPFixInit(void) {
     gLock = [[NSLock alloc] init];
 
     NSString *app = [[NSBundle mainBundle] bundleIdentifier];
-    APLog(@"==== DYYYAPFix v4.08 boot app=%@ ====", app);
+    APLog(@"==== DYYYAPFix v4.09 boot app=%@ ====", app);
     if (![app isEqualToString:@"com.ss.iphone.ugc.Aweme"]) return;
 
     APScanAll("ctor");
@@ -4019,6 +4049,7 @@ __attribute__((constructor)) static void DYYYAPFixInit(void) {
                      APFudaiDumpMuteClassNames();
                      APFudaiInstallDefaultsHooks();
                      APFudaiDumpMuteImplMethods();
+                     APFudaiDumpSettingVCs();
                      APFudaiInstallMutePlaybackHook();
 
                      [[NSNotificationCenter defaultCenter]
