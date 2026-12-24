@@ -1,4 +1,4 @@
-// DYYYAPFix v3.73 — 抖音 41.4「自动播放下一条」修复
+// DYYYAPFix v3.74 — 抖音 41.4「自动播放下一条」修复
 //
 // v1.2 的经验：15 个开关全部 hook 成功，但一条 advance 都没有 —— 抖音用的是
 // 自研 TTVideoEngine + TTMetalView 渲染，不走 AVPlayerLayer，所以
@@ -1681,10 +1681,12 @@ static id APHookTTVEAlloc(id self, SEL _cmd) {
 static IMP gOrigTVESetVol = NULL;
 static IMP gOrigTVESetMuted = NULL;
 static void APHookTVESetVol(id self, SEL _cmd, float v) {
+    if (self && gEngineTable) [gEngineTable addObject:self];
     float vv = gFudaiVolumeMuted ? 0.0f : v;
     if (gOrigTVESetVol) ((void (*)(id, SEL, float))gOrigTVESetVol)(self, _cmd, vv);
 }
 static void APHookTVESetMuted(id self, SEL _cmd, BOOL m) {
+    if (self && gEngineTable) [gEngineTable addObject:self];
     BOOL mm = gFudaiVolumeMuted ? YES : m;
     if (gOrigTVESetMuted) ((void (*)(id, SEL, BOOL))gOrigTVESetMuted)(self, _cmd, mm);
 }
@@ -1721,6 +1723,13 @@ static void APInstallEngineHook(void) {
     if (msm) {
         APLog(@"fudai: TTVideoEngine setMuted enc=%s", method_getTypeEncoding(msm));
         gOrigTVESetMuted = method_setImplementation(msm, (IMP)APHookTVESetMuted);
+    }
+    Class tap = NSClassFromString(@"TTAVPlayer");
+    if (tap) {
+        Method tsv = class_getInstanceMethod(tap, NSSelectorFromString(@"setVolume:"));
+        if (tsv) APLog(@"fudai: TTAVPlayer setVolume enc=%s", method_getTypeEncoding(tsv));
+        Method tsm = class_getInstanceMethod(tap, NSSelectorFromString(@"setMuted:"));
+        if (tsm) APLog(@"fudai: TTAVPlayer setMuted enc=%s", method_getTypeEncoding(tsm));
     }
     unsigned int mn = 0;
     Method *ms2 = class_copyMethodList(c, &mn);
@@ -1859,13 +1868,7 @@ static void APFudaiMuteForDraw(void) {
     for (id o in liveObjs) [clsSet addObject:NSStringFromClass([o class])];
     APLog(@"fudai: live-like objects=%ld [%@]", (long)liveObjs.count,
           [[clsSet allObjects] componentsJoinedByString:@","]);
-    {
-        NSArray *heapArr = APHeapScanPlayers();
-        NSMutableSet *hcls = [NSMutableSet set];
-        for (id o in heapArr) [hcls addObject:NSStringFromClass([o class])];
-        APLog(@"fudai: heap players=%ld [%@]", (long)heapArr.count, [[hcls allObjects] componentsJoinedByString:@","]);
-        for (id o in heapArr) if (![liveObjs containsObject:o]) [liveObjs addObject:o];
-    }
+
     SEL sv = NSSelectorFromString(@"setVolume:");
     SEL gv = NSSelectorFromString(@"volume");
     NSMutableArray *all = [NSMutableArray arrayWithArray:engines];
@@ -2967,7 +2970,7 @@ __attribute__((constructor)) static void DYYYAPFixInit(void) {
     gLock = [[NSLock alloc] init];
 
     NSString *app = [[NSBundle mainBundle] bundleIdentifier];
-    APLog(@"==== DYYYAPFix v3.73 boot app=%@ ====", app);
+    APLog(@"==== DYYYAPFix v3.74 boot app=%@ ====", app);
     if (![app isEqualToString:@"com.ss.iphone.ugc.Aweme"]) return;
 
     APScanAll("ctor");
