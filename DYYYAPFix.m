@@ -1,4 +1,4 @@
-// DYYYAPFix v4.05 — 抖音 41.4「自动播放下一条」修复
+// DYYYAPFix v4.06 — 抖音 41.4「自动播放下一条」修复
 //
 // v1.2 的经验：15 个开关全部 hook 成功，但一条 advance 都没有 —— 抖音用的是
 // 自研 TTVideoEngine + TTMetalView 渲染，不走 AVPlayerLayer，所以
@@ -3107,6 +3107,17 @@ static UIView *APFudaiFindJoin(void) {
         APFudaiWalk(win, ^(UIView *v, BOOL *stop) {
             NSString *t = APFudaiText(v);
             if (!APMatchAny(t, keys)) return;
+            if (t.length > 24) return;
+            if ([t containsString:@"："] || [t containsString:@":"]) return;
+            if ([t containsString:@"荣誉等级"] || [t containsString:@"勋章"] || [t containsString:@"送出"]) return;
+            {
+                BOOL inMsg = NO;
+                for (UIView *a = v; a; a = a.superview) {
+                    NSString *an = NSStringFromClass([a class]);
+                    if ([an containsString:@"Message"] || [an containsString:@"Comment"] || [an containsString:@"Chat"] || [an containsString:@"Gift"]) { inMsg = YES; break; }
+                }
+                if (inMsg) return;
+            }
             CGRect f = [v convertRect:v.bounds toView:nil];
             if (f.size.width < 8 || f.size.height < 8) return;
             CGFloat cy = CGRectGetMidY(f);
@@ -3137,6 +3148,8 @@ static UIView *APFudaiFindJoin(void) {
                     ![el respondsToSelector:@selector(accessibilityFrame)]) continue;
                 NSString *label = [el accessibilityLabel];
                 if (!APMatchAny(label, keys)) continue;
+                if (label.length > 24 || [label containsString:@"："] || [label containsString:@":"] ||
+                    [label containsString:@"荣誉等级"] || [label containsString:@"勋章"]) continue;
                 CGRect fr = [(id)el accessibilityFrame];
                 if (fr.size.width < 8 || fr.size.height < 8) continue;
                 if (CGRectGetMidY(fr) < minY) continue;
@@ -3667,6 +3680,13 @@ static void APFudaiTick(void) {
     if (scanNow - lastScan < 1.0) return;
     lastScan = scanNow;
 
+    static NSTimeInterval hotUntil = 0;
+    if (CACurrentMediaTime() < hotUntil) return;
+    if (APFudaiFindTextContaining(@"太火") || APFudaiFindTextContaining(@"请稍候") || APFudaiFindTextContaining(@"请稍后尝试")) {
+        hotUntil = CACurrentMediaTime() + 120.0;
+        APLog(@"fudai: rate-limited prompt detected, backoff 120s");
+        return;
+    }
     // 一次性诊断：无论福袋面板是否已打开都要拿到类信息/桥方法
     APFudaiDumpClassInfo();
     APFudaiDumpVisibleTexts(NO);
@@ -3678,12 +3698,13 @@ static void APFudaiTick(void) {
     UIView *join = APFudaiFindJoin();
     if (join) {
         gFudaiEntryTaps = 0;
-        if (lastJoinTap > 0 && CACurrentMediaTime() - lastJoinTap < 8.0) return;
+        if (lastJoinTap > 0 && CACurrentMediaTime() - lastJoinTap < 20.0) return;
         lastJoinTap = CACurrentMediaTime();
         NSString *t = APFudaiText(join);
         NSString *cond = APFudaiFindConditionContent();
         APLog(@"fudai: join cond=%@ bridge=%d block=%d", cond ?: @"?", gBridgeHandler != nil, gCommentCallBlock != nil);
         // 只通过按钮自身的 Lynx tap 触发评论/参与，不直接调评论 API（避免刷屏被禁言）
+        BOOL lynxOK = NO;
         if (APFudaiMuted()) {
             static BOOL loggedMuted = NO;
             if (!loggedMuted) { loggedMuted = YES; APLog(@"fudai: muted detected, skip comment"); }
@@ -3702,19 +3723,20 @@ static void APFudaiTick(void) {
             BOOL isCommentBtn = ([t containsString:@"发送评论"] || [t containsString:@"发表评论"] || [t containsString:@"去评论"]);
             BOOL canTap = YES;
             if (isCommentBtn && APFudaiMuted()) canTap = NO;
-            BOOL timeOK = (lastLynxTapAt == 0 || CACurrentMediaTime() - lastLynxTapAt > 6.0);
-            BOOL retryOK = (lynxTapCount == 0) || (lynxTapCount < 2 && CACurrentMediaTime() - firstLynxTapAt > 20.0);
+            BOOL timeOK = (lastLynxTapAt == 0 || CACurrentMediaTime() - lastLynxTapAt > 12.0);
+            BOOL retryOK = (lynxTapCount == 0) || (lynxTapCount < 2 && CACurrentMediaTime() - firstLynxTapAt > 30.0);
             if (canTap && timeOK && retryOK) {
                 lynxTapCount++;
                 lastLynxTapAt = CACurrentMediaTime();
-                BOOL lt = APFudaiLynxTap(join);
-                APLog(@"fudai: lynxtap key=%@ attempt %ld ok=%d", lkey, (long)lynxTapCount, lt);
-                if (lt) APFudaiMuteForDraw();
+                lynxOK = APFudaiLynxTap(join);
+                APLog(@"fudai: lynxtap key=%@ attempt %ld ok=%d", lkey, (long)lynxTapCount, lynxOK);
+                if (lynxOK) APFudaiMuteForDraw();
             }
         }
-        BOOL ok = APTapView(join);
-        APLog(@"fudai: tap join %@ text=%@ ok=%d",
-              NSStringFromClass([join class]), t.length ? t : @"-", ok);
+        BOOL ok = lynxOK;
+        if (!lynxOK) ok = APTapView(join);
+        APLog(@"fudai: tap join %@ text=%@ ok=%d lynx=%d",
+              NSStringFromClass([join class]), t.length ? t : @"-", ok, lynxOK);
         return;
     }
 
@@ -3806,8 +3828,8 @@ static void APFudaiTick(void) {
     APFudaiDumpA11y();
     if (!entry) { gFudaiEntryTaps = 0; lastEntry = nil; return; }
     if (entry != lastEntry) { gFudaiEntryTaps = 0; lastEntry = entry; }
-    if (gFudaiEntryTaps >= 3) return;
-    if (lastEntryTap > 0 && CACurrentMediaTime() - lastEntryTap < 8.0) return;
+    if (gFudaiEntryTaps >= 1) return;
+    if (lastEntryTap > 0 && CACurrentMediaTime() - lastEntryTap < 20.0) return;
     lastEntryTap = CACurrentMediaTime();
     gFudaiEntryTaps++;
     BOOL ok = APTapView(entry);
@@ -3880,7 +3902,7 @@ __attribute__((constructor)) static void DYYYAPFixInit(void) {
     gLock = [[NSLock alloc] init];
 
     NSString *app = [[NSBundle mainBundle] bundleIdentifier];
-    APLog(@"==== DYYYAPFix v4.05 boot app=%@ ====", app);
+    APLog(@"==== DYYYAPFix v4.06 boot app=%@ ====", app);
     if (![app isEqualToString:@"com.ss.iphone.ugc.Aweme"]) return;
 
     APScanAll("ctor");
