@@ -1,4 +1,4 @@
-// DYYYAPFix v4.14 — 抖音 41.4「自动播放下一条」修复
+// DYYYAPFix v4.15 — 抖音 41.4「自动播放下一条」修复
 //
 // v1.2 的经验：15 个开关全部 hook 成功，但一条 advance 都没有 —— 抖音用的是
 // 自研 TTVideoEngine + TTMetalView 渲染，不走 AVPlayerLayer，所以
@@ -2243,6 +2243,15 @@ static void APFudaiDumpMuteClassNames(void) {
     APLog(@"fudai: mute classes(%ld)=%@", (long)names.count, joined);
 }
 
+static void APFudaiDumpEncodingsForClass(NSString *clsName, NSArray<NSString *> *sels) {
+    Class c = NSClassFromString(clsName);
+    if (!c) { APLog(@"fudai: enc class %@ missing", clsName); return; }
+    for (NSString *sn in sels) {
+        Method m = class_getInstanceMethod(c, NSSelectorFromString(sn));
+        if (m) APLog(@"fudai: enc %@ -%@ = %s", clsName, sn, method_getTypeEncoding(m));
+        else APLog(@"fudai: enc %@ -%@ NOT FOUND", clsName, sn);
+    }
+}
 static void APFudaiDumpMethodNames(Class c, NSString *tag) {
     if (!c) return;
     unsigned int n = 0;
@@ -4181,7 +4190,7 @@ __attribute__((constructor)) static void DYYYAPFixInit(void) {
     gLock = [[NSLock alloc] init];
 
     NSString *app = [[NSBundle mainBundle] bundleIdentifier];
-    APLog(@"==== DYYYAPFix v4.14 boot app=%@ ====", app);
+    APLog(@"==== DYYYAPFix v4.15 boot app=%@ ====", app);
     if (![app isEqualToString:@"com.ss.iphone.ugc.Aweme"]) return;
 
     APScanAll("ctor");
@@ -4201,6 +4210,7 @@ __attribute__((constructor)) static void DYYYAPFixInit(void) {
                      APFudaiInstallAudioEngineHook();
                      APFudaiDumpMuteClassNames();
                      APFudaiInstallDefaultsHooks();
+                     APFudaiDumpEncodingsForClass(@"AWEVideoPlaySettingViewModel", @[@"switchMuteAweme:", @"updateMuteAweme", @"switchColdLaunchAdjustVolume:", @"updateColdLaunchAdjustSystemVolumeItem", @"switchBackgroundPlay:", @"switchAutoRotate:", @"switchVideoHDR:", @"viewDidLoad", @"sectionDataArray"]);
                      APFudaiDumpMuteImplMethods();
                      APFudaiDumpSettingVCs();
                      APFudaiInstallMutePlaybackHook();
