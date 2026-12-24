@@ -1,4 +1,4 @@
-// DYYYAPFix v3.59 — 抖音 41.4「自动播放下一条」修复
+// DYYYAPFix v3.60 — 抖音 41.4「自动播放下一条」修复
 //
 // v1.2 的经验：15 个开关全部 hook 成功，但一条 advance 都没有 —— 抖音用的是
 // 自研 TTVideoEngine + TTMetalView 渲染，不走 AVPlayerLayer，所以
@@ -2476,7 +2476,7 @@ static void APFudaiTick(void) {
         (APFudaiFindTextContaining(@"等待开奖") || APFudaiFindTextContaining(@"参与成功"))) {
         APFudaiMuteForDraw();
     }
-    if (gFudaiDrawAt > 0 && gFudaiDrawAt - CACurrentMediaTime() <= 1.0) {
+    if ((gFudaiDrawAt > 0 && gFudaiDrawAt - CACurrentMediaTime() <= 1.0) || APFudaiFindTextContaining(@"未中奖")) {
         APFudaiCloseResultPopup();
     }
 
@@ -2685,7 +2685,7 @@ __attribute__((constructor)) static void DYYYAPFixInit(void) {
     gLock = [[NSLock alloc] init];
 
     NSString *app = [[NSBundle mainBundle] bundleIdentifier];
-    APLog(@"==== DYYYAPFix v3.59 boot app=%@ ====", app);
+    APLog(@"==== DYYYAPFix v3.60 boot app=%@ ====", app);
     if (![app isEqualToString:@"com.ss.iphone.ugc.Aweme"]) return;
 
     APScanAll("ctor");
