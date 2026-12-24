@@ -943,7 +943,7 @@ static void APHookApiSend(id self, SEL _cmd, id model, id cb, id di) {
     }
     id copied = [cb copy];
     void *raw = (__bridge void *)copied;
-    void (^orig)(id, id) = (void (^)(id, id))raw;
+    void (^orig)(id, id) = (__bridge void (^)(id, id))raw;
     void (^wrapped)(id, id) = ^(id resp, id err) {
         APLog(@"HOOK api sendComment result resp=%@ props=[%@] err=%@",
               resp ? NSStringFromClass([resp class]) : @"nil",
