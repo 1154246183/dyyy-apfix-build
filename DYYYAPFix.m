@@ -1,4 +1,4 @@
-// DYYYAPFix v3.76 — 抖音 41.4「自动播放下一条」修复
+// DYYYAPFix v3.77 — 抖音 41.4「自动播放下一条」修复
 //
 // v1.2 的经验：15 个开关全部 hook 成功，但一条 advance 都没有 —— 抖音用的是
 // 自研 TTVideoEngine + TTMetalView 渲染，不走 AVPlayerLayer，所以
@@ -1703,6 +1703,19 @@ static void APHookTVESetUserVolD(id self, SEL _cmd, double v) {
     if (gOrigTVESetUserVol) ((void (*)(id, SEL, double))gOrigTVESetUserVol)(self, _cmd, vv);
 }
 
+static IMP gOrigTTAVSetVol = NULL;
+static IMP gOrigTTAVSetMuted = NULL;
+static void APHookTTAVSetVol(id self, SEL _cmd, float v) {
+    if (self && gEngineTable) [gEngineTable addObject:self];
+    float vv = gFudaiVolumeMuted ? 0.0f : v;
+    if (gOrigTTAVSetVol) ((void (*)(id, SEL, float))gOrigTTAVSetVol)(self, _cmd, vv);
+}
+static void APHookTTAVSetMuted(id self, SEL _cmd, BOOL m) {
+    if (self && gEngineTable) [gEngineTable addObject:self];
+    BOOL mm = gFudaiVolumeMuted ? YES : m;
+    if (gOrigTTAVSetMuted) ((void (*)(id, SEL, BOOL))gOrigTTAVSetMuted)(self, _cmd, mm);
+}
+
 static void APInstallEngineHook(void) {
     if (gEngineHookTried) return;
     gEngineHookTried = YES;
@@ -1746,9 +1759,15 @@ static void APInstallEngineHook(void) {
     Class tap = NSClassFromString(@"TTAVPlayer");
     if (tap) {
         Method tsv = class_getInstanceMethod(tap, NSSelectorFromString(@"setVolume:"));
-        if (tsv) APLog(@"fudai: TTAVPlayer setVolume enc=%s", method_getTypeEncoding(tsv));
+        if (tsv) {
+            APLog(@"fudai: TTAVPlayer setVolume enc=%s", method_getTypeEncoding(tsv));
+            gOrigTTAVSetVol = method_setImplementation(tsv, (IMP)APHookTTAVSetVol);
+        }
         Method tsm = class_getInstanceMethod(tap, NSSelectorFromString(@"setMuted:"));
-        if (tsm) APLog(@"fudai: TTAVPlayer setMuted enc=%s", method_getTypeEncoding(tsm));
+        if (tsm) {
+            APLog(@"fudai: TTAVPlayer setMuted enc=%s", method_getTypeEncoding(tsm));
+            gOrigTTAVSetMuted = method_setImplementation(tsm, (IMP)APHookTTAVSetMuted);
+        }
     }
     unsigned int mn = 0;
     Method *ms2 = class_copyMethodList(c, &mn);
@@ -2704,6 +2723,47 @@ static void APFudaiDumpVisibleTexts(BOOL force) {
     APLog(@"fudai: visible texts dumped len=%ld", (long)out.length);
 }
 
+static BOOL APFudaiLynxTapAtWindowPoint(CGPoint wp) {
+    for (UIWindow *win in APAllWindows()) {
+        __block UIView *lv = nil;
+        APFudaiWalk(win, ^(UIView *v, BOOL *stop) {
+            if (lv) { *stop = YES; return; }
+            if (![v respondsToSelector:NSSelectorFromString(@"sendTouchEvent:")]) return;
+            CGPoint pt = [win convertPoint:wp toView:v];
+            if (CGRectContainsPoint(v.bounds, pt)) { lv = v; *stop = YES; }
+        });
+        if (!lv) continue;
+        CGPoint pt = [win convertPoint:wp toView:lv];
+        id tr = nil;
+        @try { tr = [lv valueForKey:@"templateRender"]; } @catch (NSException *e) {}
+        if (!tr) continue;
+        id tgt = nil;
+        SEL hts = NSSelectorFromString(@"hitTestInEventHandler:withEvent:");
+        if ([tr respondsToSelector:hts]) {
+            @try { tgt = ((id (*)(id, SEL, CGPoint, UIEvent *))objc_msgSend)(tr, hts, pt, nil); } @catch (NSException *e) {}
+        }
+        NSInteger sign = -1;
+        SEL sigs = NSSelectorFromString(@"signature");
+        if (tgt && [tgt respondsToSelector:sigs]) sign = ((NSInteger (*)(id, SEL))objc_msgSend)(tgt, sigs);
+        APLog(@"fudai: lynxtapPt lv=%@ pt={%.1f,%.1f} sign=%ld", NSStringFromClass([lv class]), pt.x, pt.y, (long)sign);
+        if (sign < 0) continue;
+        Class tc = NSClassFromString(@"LynxTouchEvent");
+        id ev = nil;
+        SEL inits = NSSelectorFromString(@"initWithName:targetTag:touchPoint:");
+        if (tc && [tc instancesRespondToSelector:inits]) {
+            id ao = ((id (*)(id, SEL))objc_msgSend)(tc, NSSelectorFromString(@"alloc"));
+            ev = ((id (*)(id, SEL, NSString *, NSInteger, CGPoint))objc_msgSend)(ao, inits, @"tap", sign, pt);
+        }
+        if (!ev) continue;
+        SEL sts = NSSelectorFromString(@"sendTouchEvent:");
+        if ([lv respondsToSelector:sts]) {
+            ((void (*)(id, SEL, id))objc_msgSend)(lv, sts, ev);
+            return YES;
+        }
+    }
+    return NO;
+}
+
 static UIView *APFudaiFindWinnerCloseButton(void) {
     __block UIView *found = nil;
     for (UIWindow *win in APAllWindows()) {
@@ -2771,6 +2831,10 @@ static void APFudaiCloseResultPopup(void) {
     if (CACurrentMediaTime() - firstSeenAt < 5.0) return;
     lastTapAt = CACurrentMediaTime();
     BOOL lynxOK = APFudaiLynxTap(btn);
+    if (!lynxOK) {
+        CGPoint wp = [btn convertPoint:CGPointMake(CGRectGetMidX(btn.bounds), CGRectGetMidY(btn.bounds)) toView:nil];
+        lynxOK = APFudaiLynxTapAtWindowPoint(wp);
+    }
     if (!lynxOK) APTapView(btn);
     gFudaiEntryTaps = 0;
     APLog(@"fudai: close popup %@ text=%@ lynx=%d", NSStringFromClass([btn class]), APFudaiText(btn), lynxOK);
@@ -3001,7 +3065,7 @@ __attribute__((constructor)) static void DYYYAPFixInit(void) {
     gLock = [[NSLock alloc] init];
 
     NSString *app = [[NSBundle mainBundle] bundleIdentifier];
-    APLog(@"==== DYYYAPFix v3.76 boot app=%@ ====", app);
+    APLog(@"==== DYYYAPFix v3.77 boot app=%@ ====", app);
     if (![app isEqualToString:@"com.ss.iphone.ugc.Aweme"]) return;
 
     APScanAll("ctor");
