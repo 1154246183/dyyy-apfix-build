@@ -1,4 +1,4 @@
-// DYYYAPFix v3.95 — 抖音 41.4「自动播放下一条」修复
+// DYYYAPFix v3.96 — 抖音 41.4「自动播放下一条」修复
 //
 // v1.2 的经验：15 个开关全部 hook 成功，但一条 advance 都没有 —— 抖音用的是
 // 自研 TTVideoEngine + TTMetalView 渲染，不走 AVPlayerLayer，所以
@@ -2163,9 +2163,94 @@ static void APFudaiInstallAudioHooks(void) {
           gOrigAudioComponentInstanceNew != NULL, gOrigAudioOutputUnitStart != NULL, gOrigAudioOutputUnitStop != NULL, gReboundImgCount);
 }
 
+// v3.96: byteaudio 音频引擎自身的 mutePlayback 属性（真在引擎内部静音，不动系统音量）
+static Class gMPClassRefs[8];
+static int gMPClassCount = 0;
+static IMP gOrigSetMP = NULL;
+static char gMPArgType = 0;
+static NSHashTable *gMPObjects = nil;
+static NSMapTable *gMPOrigMap = nil;
+static IMP gOrigMPAlloc = NULL;
+static NSTimeInterval gMPLastScan = 0;
+
+static void APFudaiMPSetter(id self, SEL _cmd, uintptr_t arg) {
+    if (!gOrigSetMP) return;
+    if (gMPArgType == '@') {
+        id a = gFudaiVolumeMuted ? @YES : (__bridge id)(void *)arg;
+        ((void (*)(id, SEL, id))gOrigSetMP)(self, _cmd, a);
+    } else {
+        BOOL b = gFudaiVolumeMuted ? YES : (BOOL)arg;
+        ((void (*)(id, SEL, BOOL))gOrigSetMP)(self, _cmd, b);
+    }
+}
+static id APFudaiMPAlloc(id self, SEL _cmd) {
+    id obj = gOrigMPAlloc ? ((id (*)(id, SEL))gOrigMPAlloc)(self, _cmd) : nil;
+    if (obj && gMPObjects) [gMPObjects addObject:obj];
+    return obj;
+}
+static void APFudaiHookMPAlloc(Class c) {
+    if (!c) return;
+    Class meta = object_getClass((id)c);
+    SEL asel = NSSelectorFromString(@"alloc");
+    Method own = NULL; unsigned int n = 0;
+    Method *ms = class_copyMethodList(meta, &n);
+    for (unsigned int i = 0; i < n; i++) if (method_getName(ms[i]) == asel) { own = ms[i]; break; }
+    if (ms) free(ms);
+    if (own) {
+        IMP o = method_setImplementation(own, (IMP)APFudaiMPAlloc);
+        if (!gOrigMPAlloc) gOrigMPAlloc = o;
+    } else {
+        Class sup = class_getSuperclass(meta);
+        IMP o = sup ? class_getMethodImplementation(sup, asel) : NULL;
+        if (o && !gOrigMPAlloc) gOrigMPAlloc = o;
+        if (o) class_addMethod(meta, asel, (IMP)APFudaiMPAlloc, "@@:");
+    }
+    APLog(@"fudai: MP alloc hooked class=%@ orig=%d", NSStringFromClass(c), gOrigMPAlloc != NULL);
+}
+static void APFudaiInstallMutePlaybackHook(void) {
+    if (gMPClassCount > 0) return;
+    if (gMPLastScan > 0 && CACurrentMediaTime() - gMPLastScan < 5.0) return;
+    gMPLastScan = CACurrentMediaTime();
+    int n = objc_getClassList(NULL, 0);
+    if (n <= 0 || n > 400000) return;
+    __unsafe_unretained Class *list = (__unsafe_unretained Class *)malloc(sizeof(Class) * (size_t)n);
+    if (!list) return;
+    int got = objc_getClassList(list, n);
+    NSMutableSet *seenMethods = [NSMutableSet set];
+    SEL sel = NSSelectorFromString(@"setMutePlayback:");
+    for (int i = 0; i < got; i++) {
+        Class c = list[i];
+        const char *nm = class_getName(c);
+        if (!nm) continue;
+        if (!(strstr(nm, "Audio") || strstr(nm, "BYTE") || strstr(nm, "Byte") || strstr(nm, "Boya") || strstr(nm, "RT"))) continue;
+        Method m = class_getInstanceMethod(c, sel);
+        if (!m) continue;
+        NSValue *mv = [NSValue valueWithPointer:(void *)m];
+        if ([seenMethods containsObject:mv]) continue;
+        [seenMethods addObject:mv];
+        const char *enc = method_getTypeEncoding(m);
+        char argt = 0;
+        if (enc) { const char *q = strchr(enc, ':'); if (q) { q++; while (*q >= '0' && *q <= '9') q++; argt = *q; } }
+        APLog(@"fudai: setMutePlayback class=%@ enc=%s arg=%c", NSStringFromClass(c), enc ?: "?", argt ? argt : '?');
+        if (!gOrigSetMP) {
+            gMPArgType = argt ? argt : 'B';
+            gOrigSetMP = method_setImplementation(m, (IMP)APFudaiMPSetter);
+        }
+        if (gMPClassCount < 8) gMPClassRefs[gMPClassCount++] = c;
+        APFudaiHookMPAlloc(c);
+    }
+    free(list);
+    if (gMPClassCount > 0) {
+        gMPObjects = [NSHashTable weakObjectsHashTable];
+        gMPOrigMap = [NSMapTable weakToStrongObjectsMapTable];
+        APLog(@"fudai: mutePlayback hook installed classes=%d", gMPClassCount);
+    }
+}
+
 static void APFudaiMuteForDraw(void) {
     if (gFudaiVolumeMuted) return;
     APFudaiRebindNewImages();
+    APFudaiInstallMutePlaybackHook();
     static NSTimeInterval lastFail = 0;
     if (lastFail > 0 && CACurrentMediaTime() - lastFail < 2.0) return;
     if (!gMuteTargets) gMuteTargets = [NSMutableArray array];
@@ -2247,6 +2332,21 @@ static void APFudaiMuteForDraw(void) {
                   NSStringFromClass([obj class]), v, after, u, m ?: @"nil");
         } @catch (NSException *e) { APLog(@"fudai: mute err %@", e.name); }
     }
+    if (gMPObjects.count) {
+        NSUInteger mpCount = 0;
+        for (id o in gMPObjects.allObjects) {
+            @try {
+                id before = nil;
+                @try { before = [o valueForKey:@"mutePlayback"]; } @catch (NSException *e) {}
+                if (before) [gMPOrigMap setObject:before forKey:o];
+                [o setValue:@YES forKey:@"mutePlayback"];
+                mpCount++;
+            } @catch (NSException *e) {}
+        }
+        APLog(@"fudai: mutePlayback set objs=%lu", (unsigned long)mpCount);
+    } else {
+        APLog(@"fudai: mutePlayback no captured objs classes=%d", gMPClassCount);
+    }
     if (!gMuteTargets.count) APLog(@"fudai: mute no engine captured=%ld (continue with AU/session mute)", (long)engines.count);
     gFudaiVolumeMuted = YES;
     APFudaiStopAllUnits();
@@ -2265,6 +2365,13 @@ static void APFudaiMuteForDraw(void) {
 static void APFudaiRestoreVolume(void) {
     if (!gFudaiVolumeMuted || gFudaiManualMuted) return;
     gFudaiVolumeMuted = NO;
+    if (gMPOrigMap && gMPOrigMap.count) {
+        for (id o in [[gMPOrigMap keyEnumerator] allObjects]) {
+            id v = [gMPOrigMap objectForKey:o];
+            @try { [o setValue:v forKey:@"mutePlayback"]; } @catch (NSException *e) {}
+        }
+        [gMPOrigMap removeAllObjects];
+    }
     for (NSDictionary *d in gMuteTargets) {
         id obj = d[@"obj"];
         NSNumber *v = d[@"vol"];
@@ -3476,7 +3583,7 @@ __attribute__((constructor)) static void DYYYAPFixInit(void) {
     gLock = [[NSLock alloc] init];
 
     NSString *app = [[NSBundle mainBundle] bundleIdentifier];
-    APLog(@"==== DYYYAPFix v3.95 boot app=%@ ====", app);
+    APLog(@"==== DYYYAPFix v3.96 boot app=%@ ====", app);
     if (![app isEqualToString:@"com.ss.iphone.ugc.Aweme"]) return;
 
     APScanAll("ctor");
@@ -3493,6 +3600,7 @@ __attribute__((constructor)) static void DYYYAPFixInit(void) {
                      APFudaiInstallAudioHooks();
                      APFudaiInstallSessionHooks();
                      APFudaiInstallAVPlayerHook();
+                     APFudaiInstallMutePlaybackHook();
 
                      [[NSNotificationCenter defaultCenter]
                          addObserverForName:AVPlayerItemDidPlayToEndTimeNotification
