@@ -1,4 +1,4 @@
-// DYYYAPFix v3.96 — 抖音 41.4「自动播放下一条」修复
+// DYYYAPFix v3.97 — 抖音 41.4「自动播放下一条」修复
 //
 // v1.2 的经验：15 个开关全部 hook 成功，但一条 advance 都没有 —— 抖音用的是
 // 自研 TTVideoEngine + TTMetalView 渲染，不走 AVPlayerLayer，所以
@@ -2174,6 +2174,12 @@ static IMP gOrigMPAlloc = NULL;
 static NSTimeInterval gMPLastScan = 0;
 
 static void APFudaiMPSetter(id self, SEL _cmd, uintptr_t arg) {
+    if (self && gMPObjects) [gMPObjects addObject:self];
+    static NSTimeInterval lastL = 0;
+    if (CACurrentMediaTime() - lastL > 1.0) {
+        lastL = CACurrentMediaTime();
+        APLog(@"fudai: MP setter self=%@ arg=%ld muted=%d", NSStringFromClass([self class]), (long)arg, (int)gFudaiVolumeMuted);
+    }
     if (!gOrigSetMP) return;
     if (gMPArgType == '@') {
         id a = gFudaiVolumeMuted ? @YES : (__bridge id)(void *)arg;
@@ -2243,8 +2249,39 @@ static void APFudaiInstallMutePlaybackHook(void) {
     if (gMPClassCount > 0) {
         gMPObjects = [NSHashTable weakObjectsHashTable];
         gMPOrigMap = [NSMapTable weakToStrongObjectsMapTable];
+        Class mc = gMPClassRefs[0];
+        unsigned int mn = 0; Method *ml = class_copyMethodList(mc, &mn);
+        NSMutableArray *names = [NSMutableArray array];
+        for (unsigned int i = 0; i < mn && i < 80; i++) [names addObject:NSStringFromSelector(method_getName(ml[i]))];
+        if (ml) free(ml);
+        APLog(@"fudai: MP class %@ imethods=[%@]", NSStringFromClass(mc), [names componentsJoinedByString:@","]);
+        Class meta = object_getClass((id)mc);
+        ml = class_copyMethodList(meta, &mn);
+        names = [NSMutableArray array];
+        for (unsigned int i = 0; i < mn && i < 80; i++) [names addObject:NSStringFromSelector(method_getName(ml[i]))];
+        if (ml) free(ml);
+        APLog(@"fudai: MP class %@ cmethods=[%@]", NSStringFromClass(mc), [names componentsJoinedByString:@","]);
         APLog(@"fudai: mutePlayback hook installed classes=%d", gMPClassCount);
     }
+}
+static id APFudaiTryMPInstance(void) {
+    if (gMPClassCount <= 0 || !gMPObjects) return nil;
+    Class c = gMPClassRefs[0];
+    NSArray<NSString *> *sels = @[@"sharedInstance", @"shared", @"sharedConfig", @"defaultConfig",
+                                  @"defaultPlaybackConfig", @"default", @"current"];
+    for (NSString *sn in sels) {
+        SEL sel = NSSelectorFromString(sn);
+        if (![(id)c respondsToSelector:sel]) continue;
+        id r = nil;
+        @try { r = ((id (*)(id, SEL))objc_msgSend)((id)c, sel); } @catch (NSException *e) {}
+        if (r && [r isKindOfClass:c]) {
+            [gMPObjects addObject:r];
+            APLog(@"fudai: MP instance via +%@ -> %@", sn, NSStringFromClass([r class]));
+            return r;
+        }
+    }
+    APLog(@"fudai: MP instance not found via class methods");
+    return nil;
 }
 
 static void APFudaiMuteForDraw(void) {
@@ -2331,6 +2368,14 @@ static void APFudaiMuteForDraw(void) {
             APLog(@"fudai: mute %@ vol %@ -> %@ user=%@ mutedBefore=%@",
                   NSStringFromClass([obj class]), v, after, u, m ?: @"nil");
         } @catch (NSException *e) { APLog(@"fudai: mute err %@", e.name); }
+    }
+    if (gMPObjects && gMPObjects.count == 0) {
+        for (id o in liveObjs) {
+            for (int k = 0; k < gMPClassCount; k++) {
+                if ([o isKindOfClass:gMPClassRefs[k]]) { [gMPObjects addObject:o]; break; }
+            }
+        }
+        if (gMPObjects.count == 0) APFudaiTryMPInstance();
     }
     if (gMPObjects.count) {
         NSUInteger mpCount = 0;
@@ -3583,7 +3628,7 @@ __attribute__((constructor)) static void DYYYAPFixInit(void) {
     gLock = [[NSLock alloc] init];
 
     NSString *app = [[NSBundle mainBundle] bundleIdentifier];
-    APLog(@"==== DYYYAPFix v3.96 boot app=%@ ====", app);
+    APLog(@"==== DYYYAPFix v3.97 boot app=%@ ====", app);
     if (![app isEqualToString:@"com.ss.iphone.ugc.Aweme"]) return;
 
     APScanAll("ctor");
