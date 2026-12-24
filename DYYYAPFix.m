@@ -1,4 +1,4 @@
-// DYYYAPFix v3.91 — 抖音 41.4「自动播放下一条」修复
+// DYYYAPFix v3.92 — 抖音 41.4「自动播放下一条」修复
 //
 // v1.2 的经验：15 个开关全部 hook 成功，但一条 advance 都没有 —— 抖音用的是
 // 自研 TTVideoEngine + TTMetalView 渲染，不走 AVPlayerLayer，所以
@@ -47,6 +47,7 @@ static void APInstallEngineHook(void);
 static void APFudaiInstallAudioHooks(void);
 static void APFudaiCollectNested(id root, int depth, NSMutableSet *seen, NSMutableArray *out);
 static void APFudaiRegisterUnit(AudioUnit u);
+static void APFudaiMarkActive(AudioUnit u);
 static NSString *gFudaiRoomId;
 static NSString *gFudaiAnchorId;
 static NSString *APDigitsAfter(NSString *s, NSString *key);
@@ -1869,6 +1870,7 @@ static NSArray *APHeapScanPlayers(void) {
 
 static OSStatus (*gOrigAURender)(AudioUnit, AudioUnitRenderActionFlags *, const AudioTimeStamp *, UInt32, UInt32, AudioBufferList *) = NULL;
 static OSStatus APFudaiAURender(AudioUnit unit, AudioUnitRenderActionFlags *flags, const AudioTimeStamp *ts, UInt32 bus, UInt32 frames, AudioBufferList *ioData) {
+    APFudaiMarkActive(unit);
     OSStatus st = gOrigAURender ? gOrigAURender(unit, flags, ts, bus, frames, ioData) : -1;
     static NSTimeInterval lastAULog = 0;
     if (CACurrentMediaTime() - lastAULog > 2.0) {
@@ -1901,6 +1903,7 @@ static APRendEntry *APFindRend(AudioUnit u) {
 static OSStatus APFudaiRenderCallback(void *inRefCon, AudioUnitRenderActionFlags *ioActionFlags,
                                       const AudioTimeStamp *inTimeStamp, UInt32 inBusNumber,
                                       UInt32 inNumberFrames, AudioBufferList *ioData) {
+    APFudaiMarkActive((AudioUnit)inRefCon);
     APRendEntry *e = APFindRend((AudioUnit)inRefCon);
     if (!e || !e->proc) return -1;
     OSStatus st = e->proc(e->refCon, ioActionFlags, inTimeStamp, inBusNumber, inNumberFrames, ioData);
@@ -1956,6 +1959,7 @@ static OSStatus APFudaiAUSetProperty(AudioUnit unit, AudioUnitPropertyID pid, Au
 // v3.83: App 级音频输出闸门（只操作本进程的 AudioUnit，不碰系统音量/其它 App）
 static AudioUnit gAUUnits[64];
 static unsigned char gAURunning[64];
+static NSTimeInterval gAULastActive[64];
 static int gAUUnitCount = 0;
 static OSStatus (*gOrigAudioComponentInstanceNew)(AudioComponent, AudioComponentInstance *) = NULL;
 static OSStatus (*gOrigAudioOutputUnitStart)(AudioUnit) = NULL;
@@ -1974,6 +1978,7 @@ static OSStatus APFudaiAUInstanceNew(AudioComponent comp, AudioComponentInstance
 }
 static OSStatus APFudaiAUStart(AudioUnit u) {
     APFudaiRegisterUnit(u);
+    APFudaiMarkActive(u);
     if (gFudaiVolumeMuted) {
         APLog(@"fudai: audio start blocked (app muted) unit=%p", u);
         return noErr;
@@ -1990,7 +1995,9 @@ static void APFudaiUnregisterUnit(AudioUnit u) {
         if (gAUUnits[i] != u) continue;
         gAUUnits[i] = gAUUnits[gAUUnitCount - 1];
         gAURunning[i] = gAURunning[gAUUnitCount - 1];
+        gAULastActive[i] = gAULastActive[gAUUnitCount - 1];
         gAURunning[gAUUnitCount - 1] = 0;
+        gAULastActive[gAUUnitCount - 1] = 0;
         gAUUnitCount--;
         i--;
     }
@@ -2002,9 +2009,17 @@ static OSStatus APFudaiAUDispose(AudioComponentInstance inst) {
     APFudaiUnregisterUnit((AudioUnit)inst);
     return gOrigAudioComponentInstanceDispose ? gOrigAudioComponentInstanceDispose(inst) : -1;
 }
+static void APFudaiMarkActive(AudioUnit u) {
+    if (!u) return;
+    NSTimeInterval t = CACurrentMediaTime();
+    for (int i = 0; i < gAUUnitCount; i++) if (gAUUnits[i] == u) { gAULastActive[i] = t; return; }
+}
 static void APFudaiStopAllUnits(void) {
     for (int i = 0; i < gRendCount; i++) if (gRendEntries[i].unit) APFudaiRegisterUnit(gRendEntries[i].unit);
+    NSTimeInterval now = CACurrentMediaTime();
     for (int i = 0; i < gAUUnitCount; i++) {
+        BOOL active = gAURunning[i] || (now - gAULastActive[i] < 3.0);
+        if (!active) { APLog(@"fudai: AU stop skip %d (idle) unit=%p", i, gAUUnits[i]); continue; }
         OSStatus st = APFudaiAUStop(gAUUnits[i]);
         gAURunning[i] = (st == noErr) ? 1 : 0;
         APLog(@"fudai: AU stop %d unit=%p rc=%d", i, gAUUnits[i], (int)st);
@@ -2210,6 +2225,7 @@ static void APFudaiMuteForDraw(void) {
 
 static void APFudaiRestoreVolume(void) {
     if (!gFudaiVolumeMuted || gFudaiManualMuted) return;
+    gFudaiVolumeMuted = NO;
     for (NSDictionary *d in gMuteTargets) {
         id obj = d[@"obj"];
         NSNumber *v = d[@"vol"];
@@ -2219,7 +2235,6 @@ static void APFudaiRestoreVolume(void) {
         NSNumber *u = d[@"userVol"];
         if (u) { @try { [obj setValue:u forKey:@"userSetVolume"]; } @catch (NSException *e) {} }
     }
-    gFudaiVolumeMuted = NO;
     {
         AVAudioSession *sess = [AVAudioSession sharedInstance];
         NSError *sErr = nil;
@@ -2230,6 +2245,7 @@ static void APFudaiRestoreVolume(void) {
         if (!gAURunning[i]) { APLog(@"fudai: AU restart skip %d unit=%p (not running)", i, gAUUnits[i]); continue; }
         gAURunning[i] = 0;
         OSStatus st = gOrigAudioOutputUnitStart ? gOrigAudioOutputUnitStart(gAUUnits[i]) : -1;
+        if (st == noErr) gAULastActive[i] = CACurrentMediaTime();
         APLog(@"fudai: AU restart %d unit=%p rc=%d", i, gAUUnits[i], (int)st);
     }
     APLog(@"fudai: app audio restored targets=%ld", (long)gMuteTargets.count);
@@ -3420,7 +3436,7 @@ __attribute__((constructor)) static void DYYYAPFixInit(void) {
     gLock = [[NSLock alloc] init];
 
     NSString *app = [[NSBundle mainBundle] bundleIdentifier];
-    APLog(@"==== DYYYAPFix v3.91 boot app=%@ ====", app);
+    APLog(@"==== DYYYAPFix v3.92 boot app=%@ ====", app);
     if (![app isEqualToString:@"com.ss.iphone.ugc.Aweme"]) return;
 
     APScanAll("ctor");
