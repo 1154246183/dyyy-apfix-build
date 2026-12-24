@@ -1,4 +1,4 @@
-// DYYYAPFix v3.86 — 抖音 41.4「自动播放下一条」修复
+// DYYYAPFix v3.87 — 抖音 41.4「自动播放下一条」修复
 //
 // v1.2 的经验：15 个开关全部 hook 成功，但一条 advance 都没有 —— 抖音用的是
 // 自研 TTVideoEngine + TTMetalView 渲染，不走 AVPlayerLayer，所以
@@ -1934,6 +1934,14 @@ static OSStatus APFudaiAUSetProperty(AudioUnit unit, AudioUnitPropertyID pid, Au
         nc.inputProc = APFudaiRenderCallback;
         nc.inputProcRefCon = (void *)unit;
         APLog(@"fudai: AU render callback hooked unit=%p", unit);
+        if (gFudaiVolumeMuted) {
+            dispatch_async(dispatch_get_main_queue(), ^{
+                AVAudioSession *sess = [AVAudioSession sharedInstance];
+                NSError *se = nil;
+                BOOL ok = [sess setActive:NO withOptions:AVAudioSessionSetActiveOptionNotifyOthersOnDeactivation error:&se];
+                APLog(@"fudai: callback-reinit deactivate ok=%d err=%@", ok, se);
+            });
+        }
         return gOrigAUSetProperty(unit, pid, scope, el, &nc, sizeof(nc));
     }
     return gOrigAUSetProperty(unit, pid, scope, el, data, size);
@@ -3336,7 +3344,7 @@ __attribute__((constructor)) static void DYYYAPFixInit(void) {
     gLock = [[NSLock alloc] init];
 
     NSString *app = [[NSBundle mainBundle] bundleIdentifier];
-    APLog(@"==== DYYYAPFix v3.86 boot app=%@ ====", app);
+    APLog(@"==== DYYYAPFix v3.87 boot app=%@ ====", app);
     if (![app isEqualToString:@"com.ss.iphone.ugc.Aweme"]) return;
 
     APScanAll("ctor");
