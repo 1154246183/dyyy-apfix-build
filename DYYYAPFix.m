@@ -1,4 +1,4 @@
-// DYYYAPFix v3.81 — 抖音 41.4「自动播放下一条」修复
+// DYYYAPFix v3.82 — 抖音 41.4「自动播放下一条」修复
 //
 // v1.2 的经验：15 个开关全部 hook 成功，但一条 advance 都没有 —— 抖音用的是
 // 自研 TTVideoEngine + TTMetalView 渲染，不走 AVPlayerLayer，所以
@@ -1867,6 +1867,11 @@ static NSArray *APHeapScanPlayers(void) {
 static OSStatus (*gOrigAURender)(AudioUnit, AudioUnitRenderActionFlags *, const AudioTimeStamp *, UInt32, UInt32, AudioBufferList *) = NULL;
 static OSStatus APFudaiAURender(AudioUnit unit, AudioUnitRenderActionFlags *flags, const AudioTimeStamp *ts, UInt32 bus, UInt32 frames, AudioBufferList *ioData) {
     OSStatus st = gOrigAURender ? gOrigAURender(unit, flags, ts, bus, frames, ioData) : -1;
+    static NSTimeInterval lastAULog = 0;
+    if (CACurrentMediaTime() - lastAULog > 2.0) {
+        lastAULog = CACurrentMediaTime();
+        APLog(@"fudai: AU render call muted=%d frames=%u bufs=%u", gFudaiVolumeMuted, frames, ioData ? ioData->mNumberBuffers : 0);
+    }
     if (gFudaiVolumeMuted && ioData) {
         for (UInt32 i = 0; i < ioData->mNumberBuffers; i++) {
             AudioBuffer *b = &ioData->mBuffers[i];
@@ -1896,17 +1901,22 @@ static OSStatus APFudaiRenderCallback(void *inRefCon, AudioUnitRenderActionFlags
     APRendEntry *e = APFindRend((AudioUnit)inRefCon);
     if (!e || !e->proc) return -1;
     OSStatus st = e->proc(e->refCon, ioActionFlags, inTimeStamp, inBusNumber, inNumberFrames, ioData);
+    UInt64 zeroed = 0;
     if (gFudaiVolumeMuted && ioData) {
         for (UInt32 i = 0; i < ioData->mNumberBuffers; i++) {
             AudioBuffer *b = &ioData->mBuffers[i];
-            if (b->mData && b->mDataByteSize) memset(b->mData, 0, b->mDataByteSize);
+            if (b->mData && b->mDataByteSize) {
+                memset(b->mData, 0, b->mDataByteSize);
+                zeroed += b->mDataByteSize;
+            }
         }
     }
     static NSTimeInterval lastCbLog = 0;
     if (CACurrentMediaTime() - lastCbLog > 2.0) {
         lastCbLog = CACurrentMediaTime();
-        APLog(@"fudai: AU cb muted=%d frames=%u bufs=%u", gFudaiVolumeMuted, inNumberFrames,
-              ioData ? ioData->mNumberBuffers : 0);
+        APLog(@"fudai: AU cb muted=%d frames=%u bufs=%u zeroed=%llu bus=%u data=%d",
+              gFudaiVolumeMuted, inNumberFrames, ioData ? ioData->mNumberBuffers : 0,
+              zeroed, inBusNumber, ioData && ioData->mNumberBuffers ? (ioData->mBuffers[0].mData != NULL) : 0);
     }
     return st;
 }
@@ -3116,7 +3126,7 @@ __attribute__((constructor)) static void DYYYAPFixInit(void) {
     gLock = [[NSLock alloc] init];
 
     NSString *app = [[NSBundle mainBundle] bundleIdentifier];
-    APLog(@"==== DYYYAPFix v3.81 boot app=%@ ====", app);
+    APLog(@"==== DYYYAPFix v3.82 boot app=%@ ====", app);
     if (![app isEqualToString:@"com.ss.iphone.ugc.Aweme"]) return;
 
     APScanAll("ctor");
