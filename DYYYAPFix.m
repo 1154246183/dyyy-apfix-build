@@ -1807,6 +1807,12 @@ static void APFudaiMuteForDraw(void) {
     if (!gMuteTargets.count) { lastFail = CACurrentMediaTime(); APLog(@"fudai: mute no engine captured=%ld", (long)engines.count); return; }
     gFudaiVolumeMuted = YES;
     APLog(@"fudai: app audio muted targets=%ld", (long)gMuteTargets.count);
+    @try {
+        AVAudioSession *sess = [AVAudioSession sharedInstance];
+        NSError *ae = nil;
+        BOOL ok = [sess setActive:NO withOptions:AVAudioSessionSetActiveOptionNotifyOthersOnDeactivation error:&ae];
+        APLog(@"fudai: audio session deactivate=%d err=%@", ok, ae.localizedDescription ?: @"-");
+    } @catch (NSException *e) { APLog(@"fudai: audio session deactivate exc=%@", e.name); }
 }
 
 static void APFudaiRestoreVolume(void) {
@@ -1820,6 +1826,12 @@ static void APFudaiRestoreVolume(void) {
         NSNumber *u = d[@"userVol"];
         if (u) { @try { [obj setValue:u forKey:@"userSetVolume"]; } @catch (NSException *e) {} }
     }
+    @try {
+        AVAudioSession *sess = [AVAudioSession sharedInstance];
+        NSError *ae = nil;
+        BOOL ok = [sess setActive:YES withOptions:0 error:&ae];
+        APLog(@"fudai: audio session activate=%d err=%@", ok, ae.localizedDescription ?: @"-");
+    } @catch (NSException *e) { APLog(@"fudai: audio session activate exc=%@", e.name); }
     gFudaiVolumeMuted = NO;
     APLog(@"fudai: app audio restored targets=%ld", (long)gMuteTargets.count);
 }
@@ -1932,6 +1944,12 @@ static void APFudaiTimerTick(void) {
     BOOL active = ([UIApplication sharedApplication].applicationState == UIApplicationStateActive);
     if (gFudaiVolumeMuted && left <= 10.0) {
         APFudaiRestoreVolume();
+    }
+    if (gFudaiVolumeMuted && left > 10.0) {
+        for (NSDictionary *d in gMuteTargets) {
+            id o = d[@"obj"];
+            @try { [o setValue:@(0.0f) forKey:@"volume"]; } @catch (NSException *e) {}
+        }
     }
     if (!gFudaiTenWarned && left <= 10.0 && left > -2.0) {
         gFudaiTenWarned = YES;
