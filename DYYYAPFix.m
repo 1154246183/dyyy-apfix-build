@@ -1,4 +1,4 @@
-// DYYYAPFix v4.19 — 抖音 41.4「自动播放下一条」修复
+// DYYYAPFix v4.20 — 抖音 41.4「自动播放下一条」修复
 //
 // v1.2 的经验：15 个开关全部 hook 成功，但一条 advance 都没有 —— 抖音用的是
 // 自研 TTVideoEngine + TTMetalView 渲染，不走 AVPlayerLayer，所以
@@ -3008,19 +3008,23 @@ static UIButton *gFudaiToggleBtn = nil;
 static UIButton *gFudaiMuteBtn = nil;
 static id gFudaiToggleTarget = nil;
 
+static UIImage *APFudaiToggleIcon(NSString *name) {
+    UIImageSymbolConfiguration *cfg = [UIImageSymbolConfiguration configurationWithPointSize:15 weight:UIImageSymbolWeightMedium];
+    UIImage *img = [UIImage systemImageNamed:name withConfiguration:cfg];
+    return [img imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate];
+}
 static void APFudaiRefreshToggleUI(void) {
-    if (!gFudaiToggleBtn) return;
     BOOL on = APFudaiAutoEnabled();
-    [gFudaiToggleBtn setTitle:(on ? @"自动:开" : @"自动:关") forState:UIControlStateNormal];
-    gFudaiToggleBtn.backgroundColor = on
-        ? [UIColor colorWithRed:0.10 green:0.70 blue:0.32 alpha:0.90]
-        : [UIColor colorWithRed:0.30 green:0.30 blue:0.32 alpha:0.85];
+    if (gFudaiToggleBtn) {
+        [gFudaiToggleBtn setImage:APFudaiToggleIcon(on ? @"arrow.right.circle.fill" : @"arrow.right.circle") forState:UIControlStateNormal];
+        gFudaiToggleBtn.tintColor = on ? [UIColor colorWithRed:0.30 green:0.85 blue:0.45 alpha:1.0]
+                                       : [UIColor colorWithWhite:0.88 alpha:0.9];
+    }
     if (gFudaiMuteBtn) {
         BOOL muted = gFudaiVolumeMuted || gBuiltinMuteOn;
-        [gFudaiMuteBtn setTitle:(muted ? @"静音:开" : @"静音:关") forState:UIControlStateNormal];
-        gFudaiMuteBtn.backgroundColor = muted
-            ? [UIColor colorWithRed:0.85 green:0.25 blue:0.25 alpha:0.92]
-            : [UIColor colorWithRed:0.30 green:0.30 blue:0.32 alpha:0.85];
+        [gFudaiMuteBtn setImage:APFudaiToggleIcon(muted ? @"speaker.slash.fill" : @"speaker.wave.2.fill") forState:UIControlStateNormal];
+        gFudaiMuteBtn.tintColor = muted ? [UIColor colorWithRed:1.0 green:0.42 blue:0.38 alpha:1.0]
+                                        : [UIColor colorWithWhite:0.88 alpha:0.9];
     }
 }
 
@@ -3071,41 +3075,36 @@ static void APFudaiRefreshToggleUI(void) {
 static void APFudaiInstallToggle(void) {
     if (gFudaiToggleWin) return;
     CGRect sb = [UIScreen mainScreen].bounds;
-    UIWindow *w = [[UIWindow alloc] initWithFrame:CGRectMake(sb.size.width - 104, 70, 96, 66)];
+    CGFloat W = 64, H = 28;
+    UIWindow *w = [[UIWindow alloc] initWithFrame:CGRectMake(sb.size.width - W - 8, 70, W, H)];
     w.windowLevel = UIWindowLevelAlert + 50;
     w.backgroundColor = [UIColor clearColor];
     for (UIWindow *win in APAllWindows()) { if (win.windowScene) { w.windowScene = win.windowScene; break; } }
     UIViewController *vc = [[UIViewController alloc] init];
     vc.view.backgroundColor = [UIColor clearColor];
     w.rootViewController = vc;
-    UIButton *b = [UIButton buttonWithType:UIButtonTypeCustom];
-    b.frame = w.bounds;
-    b.layer.cornerRadius = 15;
-    b.layer.masksToBounds = YES;
-    b.titleLabel.font = [UIFont systemFontOfSize:12 weight:UIFontWeightMedium];
-    [b setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+    UIView *bg = [[UIView alloc] initWithFrame:w.bounds];
+    bg.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.42];
+    bg.layer.cornerRadius = H / 2.0;
+    bg.layer.masksToBounds = YES;
+    [vc.view addSubview:bg];
     gFudaiToggleTarget = [[APFudaiToggleTarget alloc] init];
+    UIButton *b = [UIButton buttonWithType:UIButtonTypeCustom];
+    b.frame = CGRectMake(3, 0, 29, H);
     [b addTarget:gFudaiToggleTarget action:@selector(onTap) forControlEvents:UIControlEventTouchUpInside];
-    UIPanGestureRecognizer *pan = [[UIPanGestureRecognizer alloc] initWithTarget:gFudaiToggleTarget action:@selector(onPan:)];
-    [b addGestureRecognizer:pan];
-    [vc.view addSubview:b];
+    [bg addSubview:b];
     UIButton *b2 = [UIButton buttonWithType:UIButtonTypeCustom];
-    b2.frame = CGRectMake(0, 36, 96, 30);
-    b2.layer.cornerRadius = 15;
-    b2.layer.masksToBounds = YES;
-    b2.titleLabel.font = [UIFont systemFontOfSize:12 weight:UIFontWeightMedium];
-    [b2 setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
-    [b2 setTitle:@"静音:关" forState:UIControlStateNormal];
+    b2.frame = CGRectMake(32, 0, 29, H);
     [b2 addTarget:gFudaiToggleTarget action:@selector(onMuteTap) forControlEvents:UIControlEventTouchUpInside];
-    UIPanGestureRecognizer *pan2 = [[UIPanGestureRecognizer alloc] initWithTarget:gFudaiToggleTarget action:@selector(onPan:)];
-    [b2 addGestureRecognizer:pan2];
-    [vc.view addSubview:b2];
+    [bg addSubview:b2];
+    UIPanGestureRecognizer *pan = [[UIPanGestureRecognizer alloc] initWithTarget:gFudaiToggleTarget action:@selector(onPan:)];
+    [bg addGestureRecognizer:pan];
     gFudaiMuteBtn = b2;
     gFudaiToggleWin = w;
     gFudaiToggleBtn = b;
     APFudaiRefreshToggleUI();
     w.hidden = NO;
-    APLog(@"fudai: toggle installed");
+    APLog(@"fudai: toggle installed (compact)");
 }
 
 static void APBringAppToFront(void) {
@@ -4234,7 +4233,7 @@ __attribute__((constructor)) static void DYYYAPFixInit(void) {
     gLock = [[NSLock alloc] init];
 
     NSString *app = [[NSBundle mainBundle] bundleIdentifier];
-    APLog(@"==== DYYYAPFix v4.19 boot app=%@ ====", app);
+    APLog(@"==== DYYYAPFix v4.20 boot app=%@ ====", app);
     if (![app isEqualToString:@"com.ss.iphone.ugc.Aweme"]) return;
 
     APScanAll("ctor");
