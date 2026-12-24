@@ -1,4 +1,4 @@
-// DYYYAPFix v3.94 — 抖音 41.4「自动播放下一条」修复
+// DYYYAPFix v3.95 — 抖音 41.4「自动播放下一条」修复
 //
 // v1.2 的经验：15 个开关全部 hook 成功，但一条 advance 都没有 —— 抖音用的是
 // 自研 TTVideoEngine + TTMetalView 渲染，不走 AVPlayerLayer，所以
@@ -2035,31 +2035,31 @@ static OSStatus (*gOrigAudioSessionSetActiveWF)(Boolean, UInt32) = NULL;
 
 static BOOL APFudaiSessSetActive2(id self, SEL _cmd, BOOL active, NSUInteger opts, NSError **err) {
     if (gFudaiVolumeMuted && active) {
-        if (err) *err = nil;
-        APLog(@"fudai: AVAudioSession activate blocked");
-        return YES;
+        if (err) *err = [NSError errorWithDomain:NSOSStatusErrorDomain code:-50 userInfo:nil];
+        APLog(@"fudai: AVAudioSession activate denied (err)");
+        return NO;
     }
     return gOrigSessSetActive2 ? ((BOOL (*)(id, SEL, BOOL, NSUInteger, NSError **))gOrigSessSetActive2)(self, _cmd, active, opts, err) : NO;
 }
 static BOOL APFudaiSessSetActive1(id self, SEL _cmd, BOOL active, NSError **err) {
     if (gFudaiVolumeMuted && active) {
-        if (err) *err = nil;
-        APLog(@"fudai: AVAudioSession activate blocked (1)");
-        return YES;
+        if (err) *err = [NSError errorWithDomain:NSOSStatusErrorDomain code:-50 userInfo:nil];
+        APLog(@"fudai: AVAudioSession activate denied (1)");
+        return NO;
     }
     return gOrigSessSetActive1 ? ((BOOL (*)(id, SEL, BOOL, NSError **))gOrigSessSetActive1)(self, _cmd, active, err) : NO;
 }
 static OSStatus APFudaiAudioSessionSetActiveC(Boolean active) {
     if (gFudaiVolumeMuted && active) {
-        APLog(@"fudai: AudioSessionSetActive blocked");
-        return noErr;
+        APLog(@"fudai: AudioSessionSetActive denied");
+        return -50;
     }
     return gOrigAudioSessionSetActive ? gOrigAudioSessionSetActive(active) : noErr;
 }
 static OSStatus APFudaiAudioSessionSetActiveWFC(Boolean active, UInt32 flags) {
     if (gFudaiVolumeMuted && active) {
-        APLog(@"fudai: AudioSessionSetActiveWithFlags blocked");
-        return noErr;
+        APLog(@"fudai: AudioSessionSetActiveWithFlags denied");
+        return -50;
     }
     return gOrigAudioSessionSetActiveWF ? gOrigAudioSessionSetActiveWF(active, flags) : noErr;
 }
@@ -3476,7 +3476,7 @@ __attribute__((constructor)) static void DYYYAPFixInit(void) {
     gLock = [[NSLock alloc] init];
 
     NSString *app = [[NSBundle mainBundle] bundleIdentifier];
-    APLog(@"==== DYYYAPFix v3.94 boot app=%@ ====", app);
+    APLog(@"==== DYYYAPFix v3.95 boot app=%@ ====", app);
     if (![app isEqualToString:@"com.ss.iphone.ugc.Aweme"]) return;
 
     APScanAll("ctor");
