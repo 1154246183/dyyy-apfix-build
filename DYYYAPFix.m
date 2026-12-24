@@ -29,6 +29,7 @@
 #include <string.h>
 #include <time.h>
 #include <dlfcn.h>
+#include <mach-o/dyld.h>
 #include <AudioToolbox/AudioToolbox.h>
 #include "fishhook.h"
 #include <mach/mach.h>
