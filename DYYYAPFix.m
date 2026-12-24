@@ -1,4 +1,4 @@
-// DYYYAPFix v4.17 — 抖音 41.4「自动播放下一条」修复
+// DYYYAPFix v4.18 — 抖音 41.4「自动播放下一条」修复
 //
 // v1.2 的经验：15 个开关全部 hook 成功，但一条 advance 都没有 —— 抖音用的是
 // 自研 TTVideoEngine + TTMetalView 渲染，不走 AVPlayerLayer，所以
@@ -3036,8 +3036,10 @@ static void APFudaiRefreshToggleUI(void) {
 }
 - (void)onMuteTap {
     if (APFudaiSetBuiltinMute(!gBuiltinMuteOn)) {
+        [[NSUserDefaults standardUserDefaults] setBool:gBuiltinMuteOn forKey:@"DYYYAPFixBuiltinMute"];
+        [[NSUserDefaults standardUserDefaults] synchronize];
         APFudaiRefreshToggleUI();
-        APLog(@"fudai: mute button -> switchMuteAweme:%d", (int)gBuiltinMuteOn);
+        APLog(@"fudai: mute button -> switchMuteAweme:%d (persisted)", (int)gBuiltinMuteOn);
         return;
     }
     if (gFudaiVolumeMuted) {
@@ -4232,7 +4234,7 @@ __attribute__((constructor)) static void DYYYAPFixInit(void) {
     gLock = [[NSLock alloc] init];
 
     NSString *app = [[NSBundle mainBundle] bundleIdentifier];
-    APLog(@"==== DYYYAPFix v4.17 boot app=%@ ====", app);
+    APLog(@"==== DYYYAPFix v4.18 boot app=%@ ====", app);
     if (![app isEqualToString:@"com.ss.iphone.ugc.Aweme"]) return;
 
     APScanAll("ctor");
@@ -4281,6 +4283,11 @@ __attribute__((constructor)) static void DYYYAPFixInit(void) {
                      dispatch_resume(gTimer);
                      APLog(@"poll timer started (live limit %.0fs)", APLiveLimitSeconds());
                      APFudaiInstallToggle();
+                     gBuiltinMuteOn = [[NSUserDefaults standardUserDefaults] boolForKey:@"DYYYAPFixBuiltinMute"];
+                     APFudaiRefreshToggleUI();
+                     if (APFudaiSetBuiltinMute(gBuiltinMuteOn)) {
+                         APLog(@"fudai: boot sync builtin mute=%d", (int)gBuiltinMuteOn);
+                     }
                      // 自检：启动 1.5s 后确认 tick 真的在跑
                      dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.5 * NSEC_PER_SEC)),
                                     dispatch_get_main_queue(), ^{
