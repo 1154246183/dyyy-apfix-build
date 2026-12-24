@@ -1,4 +1,4 @@
-// DYYYAPFix v3.66 — 抖音 41.4「自动播放下一条」修复
+// DYYYAPFix v3.67 — 抖音 41.4「自动播放下一条」修复
 //
 // v1.2 的经验：15 个开关全部 hook 成功，但一条 advance 都没有 —— 抖音用的是
 // 自研 TTVideoEngine + TTMetalView 渲染，不走 AVPlayerLayer，所以
@@ -2564,6 +2564,7 @@ static void APFudaiDumpVisibleTexts(void) {
 
 static void APFudaiCloseResultPopup(void) {
     static NSTimeInterval lastTapAt = 0;
+    static NSTimeInterval firstSeenAt = 0;
     if (CACurrentMediaTime() - lastTapAt < 2.0) return;
     __block UIView *btn = nil;
     for (UIWindow *win in APAllWindows()) {
@@ -2578,7 +2579,13 @@ static void APFudaiCloseResultPopup(void) {
             }
         });
     }
-    if (!btn) return;
+    if (!btn) { firstSeenAt = 0; return; }
+    if (firstSeenAt <= 0) {
+        firstSeenAt = CACurrentMediaTime();
+        APLog(@"fudai: result popup seen, closing in 5s");
+        return;
+    }
+    if (CACurrentMediaTime() - firstSeenAt < 5.0) return;
     lastTapAt = CACurrentMediaTime();
     BOOL lynxOK = APFudaiLynxTap(btn);
     if (!lynxOK) APTapView(btn);
@@ -2811,7 +2818,7 @@ __attribute__((constructor)) static void DYYYAPFixInit(void) {
     gLock = [[NSLock alloc] init];
 
     NSString *app = [[NSBundle mainBundle] bundleIdentifier];
-    APLog(@"==== DYYYAPFix v3.66 boot app=%@ ====", app);
+    APLog(@"==== DYYYAPFix v3.67 boot app=%@ ====", app);
     if (![app isEqualToString:@"com.ss.iphone.ugc.Aweme"]) return;
 
     APScanAll("ctor");
