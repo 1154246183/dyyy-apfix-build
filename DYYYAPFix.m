@@ -1,4 +1,4 @@
-// DYYYAPFix v3.99 — 抖音 41.4「自动播放下一条」修复
+// DYYYAPFix v4.00 — 抖音 41.4「自动播放下一条」修复
 //
 // v1.2 的经验：15 个开关全部 hook 成功，但一条 advance 都没有 —— 抖音用的是
 // 自研 TTVideoEngine + TTMetalView 渲染，不走 AVPlayerLayer，所以
@@ -2106,7 +2106,7 @@ static void APFudaiInstallAVPlayerHook(void) {
     APLog(@"fudai: AVPlayer alloc hooked=%d", gOrigAVPAlloc != NULL);
 }
 
-static struct rebinding gAudioRebinds[9];
+static struct rebinding gAudioRebinds[13];
 static void *gReboundImgs[512];
 static int gReboundImgCount = 0;
 
@@ -2129,7 +2129,7 @@ static void APFudaiRebindNewImages(void) {
         if (!h || APFudaiImgSeen(h)) continue;
         if (gReboundImgCount >= 512) return;
         intptr_t slide = _dyld_get_image_vmaddr_slide(i);
-        int rc = rebind_symbols_image(h, slide, gAudioRebinds, 9);
+        int rc = rebind_symbols_image(h, slide, gAudioRebinds, 13);
         gReboundImgs[gReboundImgCount++] = h;
         APLog(@"fudai: rebind new image rc=%d %s", rc, nm);
     }
@@ -2166,11 +2166,51 @@ static void APFudaiInstallAudioEngineHook(void) {
     APLog(@"fudai: AVAudioEngine alloc hooked=%d", gOrigAudioEngineAlloc != NULL);
 }
 
+// v4.00: 补齐 AudioQueue 输出链路（新输出队列/启动/停止/带参数入队）
+static OSStatus (*gOrigAQEnqueueWP)(AudioQueueRef, AudioQueueBufferRef, UInt32, const AudioStreamPacketDescription *, UInt32, UInt32, UInt32, const AudioQueueParameterEvent *, const AudioTimeStamp *, AudioTimeStamp *) = NULL;
+static OSStatus APFudaiAQEnqueueWP(AudioQueueRef aq, AudioQueueBufferRef buf, UInt32 nd, const AudioStreamPacketDescription *pd,
+                                   UInt32 tStart, UInt32 tEnd, UInt32 nParam, const AudioQueueParameterEvent *params,
+                                   const AudioTimeStamp *startT, AudioTimeStamp *outT) {
+    if (gFudaiVolumeMuted && buf && buf->mAudioData && buf->mAudioDataByteSize) memset(buf->mAudioData, 0, buf->mAudioDataByteSize);
+    static NSTimeInterval lastL = 0;
+    if (CACurrentMediaTime() - lastL > 1.0) {
+        lastL = CACurrentMediaTime();
+        APLog(@"fudai: AQ enqueueWP muted=%d", (int)gFudaiVolumeMuted);
+    }
+    return gOrigAQEnqueueWP ? gOrigAQEnqueueWP(aq, buf, nd, pd, tStart, tEnd, nParam, params, startT, outT) : -1;
+}
+static OSStatus (*gOrigAQStart)(AudioQueueRef, const AudioTimeStamp *) = NULL;
+static OSStatus APFudaiAQStart(AudioQueueRef aq, const AudioTimeStamp *ts) {
+    static NSTimeInterval lastL = 0;
+    if (CACurrentMediaTime() - lastL > 1.0) {
+        lastL = CACurrentMediaTime();
+        APLog(@"fudai: AQ start muted=%d", (int)gFudaiVolumeMuted);
+    }
+    if (gFudaiVolumeMuted) return noErr;
+    return gOrigAQStart ? gOrigAQStart(aq, ts) : -1;
+}
+static OSStatus (*gOrigAQStop)(AudioQueueRef, Boolean) = NULL;
+static OSStatus APFudaiAQStop(AudioQueueRef aq, Boolean imm) {
+    static NSTimeInterval lastL = 0;
+    if (CACurrentMediaTime() - lastL > 1.0) {
+        lastL = CACurrentMediaTime();
+        APLog(@"fudai: AQ stop muted=%d", (int)gFudaiVolumeMuted);
+    }
+    return gOrigAQStop ? gOrigAQStop(aq, imm) : -1;
+}
+static OSStatus (*gOrigAQNewOutput)(const AudioStreamBasicDescription *, AudioQueueOutputCallback, void *, CFRunLoopRef, CFStringRef, UInt32, AudioQueueRef *) = NULL;
+static OSStatus APFudaiAQNewOutput(const AudioStreamBasicDescription *fmt, AudioQueueOutputCallback cb, void *ud,
+                                   CFRunLoopRef rl, CFStringRef mode, UInt32 flags, AudioQueueRef *outAQ) {
+    OSStatus st = gOrigAQNewOutput ? gOrigAQNewOutput(fmt, cb, ud, rl, mode, flags, outAQ) : -1;
+    APLog(@"fudai: AQ newOutput st=%d muted=%d", (int)st, (int)gFudaiVolumeMuted);
+    return st;
+}
+
 static void APFudaiInstallAudioHooks(void) {
     static BOOL done = NO;
     if (done) return;
     done = YES;
-    struct rebinding rb[9] = {
+    struct rebinding rb[13] = {
         {"AudioUnitRender", (void *)APFudaiAURender, (void **)&gOrigAURender},
         {"AudioQueueEnqueueBuffer", (void *)APFudaiAQEnqueue, (void **)&gOrigAQEnqueue},
         {"AudioUnitSetProperty", (void *)APFudaiAUSetProperty, (void **)&gOrigAUSetProperty},
@@ -2180,9 +2220,13 @@ static void APFudaiInstallAudioHooks(void) {
         {"AudioComponentInstanceDispose", (void *)APFudaiAUDispose, (void **)&gOrigAudioComponentInstanceDispose},
         {"AudioSessionSetActive", (void *)APFudaiAudioSessionSetActiveC, (void **)&gOrigAudioSessionSetActive},
         {"AudioSessionSetActiveWithFlags", (void *)APFudaiAudioSessionSetActiveWFC, (void **)&gOrigAudioSessionSetActiveWF},
+        {"AudioQueueEnqueueBufferWithParameters", (void *)APFudaiAQEnqueueWP, (void **)&gOrigAQEnqueueWP},
+        {"AudioQueueStart", (void *)APFudaiAQStart, (void **)&gOrigAQStart},
+        {"AudioQueueStop", (void *)APFudaiAQStop, (void **)&gOrigAQStop},
+        {"AudioQueueNewOutput", (void *)APFudaiAQNewOutput, (void **)&gOrigAQNewOutput},
     };
     memcpy(gAudioRebinds, rb, sizeof(rb));
-    int rc = rebind_symbols(rb, 9);
+    int rc = rebind_symbols(rb, 13);
     uint32_t in = _dyld_image_count();
     for (uint32_t i = 0; i < in; i++) {
         const char *nm = _dyld_get_image_name(i);
@@ -3764,7 +3808,7 @@ __attribute__((constructor)) static void DYYYAPFixInit(void) {
     gLock = [[NSLock alloc] init];
 
     NSString *app = [[NSBundle mainBundle] bundleIdentifier];
-    APLog(@"==== DYYYAPFix v3.99 boot app=%@ ====", app);
+    APLog(@"==== DYYYAPFix v4.00 boot app=%@ ====", app);
     if (![app isEqualToString:@"com.ss.iphone.ugc.Aweme"]) return;
 
     APScanAll("ctor");
