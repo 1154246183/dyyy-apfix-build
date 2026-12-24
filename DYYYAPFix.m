@@ -1,4 +1,4 @@
-// DYYYAPFix v3.87 — 抖音 41.4「自动播放下一条」修复
+// DYYYAPFix v3.88 — 抖音 41.4「自动播放下一条」修复
 //
 // v1.2 的经验：15 个开关全部 hook 成功，但一条 advance 都没有 —— 抖音用的是
 // 自研 TTVideoEngine + TTMetalView 渲染，不走 AVPlayerLayer，所以
@@ -1935,7 +1935,12 @@ static OSStatus APFudaiAUSetProperty(AudioUnit unit, AudioUnitPropertyID pid, Au
         nc.inputProcRefCon = (void *)unit;
         APLog(@"fudai: AU render callback hooked unit=%p", unit);
         if (gFudaiVolumeMuted) {
+            AudioUnit uu = unit;
             dispatch_async(dispatch_get_main_queue(), ^{
+                {
+                    OSStatus sr = AudioOutputUnitStop(uu);
+                    APLog(@"fudai: callback-reinit AU stop unit=%p rc=%d", uu, (int)sr);
+                }
                 AVAudioSession *sess = [AVAudioSession sharedInstance];
                 NSError *se = nil;
                 BOOL ok = [sess setActive:NO withOptions:AVAudioSessionSetActiveOptionNotifyOthersOnDeactivation error:&se];
@@ -2149,7 +2154,7 @@ static void APFudaiMuteForDraw(void) {
                   NSStringFromClass([obj class]), v, after, u, m ?: @"nil");
         } @catch (NSException *e) { APLog(@"fudai: mute err %@", e.name); }
     }
-    if (!gMuteTargets.count) { lastFail = CACurrentMediaTime(); APLog(@"fudai: mute no engine captured=%ld", (long)engines.count); return; }
+    if (!gMuteTargets.count) APLog(@"fudai: mute no engine captured=%ld (continue with AU/session mute)", (long)engines.count);
     gFudaiVolumeMuted = YES;
     APFudaiStopAllUnits();
     {
@@ -3344,7 +3349,7 @@ __attribute__((constructor)) static void DYYYAPFixInit(void) {
     gLock = [[NSLock alloc] init];
 
     NSString *app = [[NSBundle mainBundle] bundleIdentifier];
-    APLog(@"==== DYYYAPFix v3.87 boot app=%@ ====", app);
+    APLog(@"==== DYYYAPFix v3.88 boot app=%@ ====", app);
     if (![app isEqualToString:@"com.ss.iphone.ugc.Aweme"]) return;
 
     APScanAll("ctor");
