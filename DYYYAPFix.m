@@ -1,4 +1,4 @@
-// DYYYAPFix v3.48 — 抖音 41.4「自动播放下一条」修复
+// DYYYAPFix v3.49 — 抖音 41.4「自动播放下一条」修复
 //
 // v1.2 的经验：15 个开关全部 hook 成功，但一条 advance 都没有 —— 抖音用的是
 // 自研 TTVideoEngine + TTMetalView 渲染，不走 AVPlayerLayer，所以
@@ -35,6 +35,8 @@ static NSTimeInterval gFudaiDrawAt;
 static BOOL gFudaiPreWarned;
 static BOOL gFudaiEndWarned;
 static NSString *gFudaiDrawId;
+static NSString *gFudaiRoomId;
+static NSString *gFudaiAnchorId;
 static NSString *APDigitsAfter(NSString *s, NSString *key);
 #include <ctype.h>
 
@@ -1237,6 +1239,8 @@ static BOOL APShortTouchClick(UIView *view) {
         if (aidStr) [mu appendFormat:@"&anchor_id=%@", aidStr];
         [mu appendString:@"&is_new_life_lottery=1&lottery_enter_page=livebroadcasting&lottery_enter_method=click_lottery_short_touch_icon&hasInvolved=0&location_permission=false"];
         APLog(@"lottery_involve url params: lottery=%@ room=%@ anchor=%@", lotteryId ?: @"?", ridStr ?: @"?", aidStr ?: @"?");
+        if (ridStr.length) gFudaiRoomId = ridStr;
+        if (aidStr.length) gFudaiAnchorId = aidStr;
         NSString *u2 = mu;
         NSURL *url = [NSURL URLWithString:u2];
         dispatch_async(dispatch_get_main_queue(), ^{
@@ -1525,6 +1529,72 @@ static BOOL APSendLotteryComment(NSString *content) {
     const char *t6 = [sig getArgumentTypeAtIndex:6];
     if (t6 && t6[0] == '@') { id a6 = nil; [inv setArgument:&a6 atIndex:6]; }
     [inv invoke];
+    return YES;
+}
+
+
+static UIView *APFudaiFindHybridContainer(UIView *start) {
+    Protocol *proto = NSProtocolFromString(@"IESLiveHybridContainerProtocol");
+    UIView *found = nil;
+    for (UIView *v = start; v; v = v.superview) {
+        if (proto && [v conformsToProtocol:proto]) { found = v; break; }
+    }
+    if (!found) {
+        for (UIWindow *win in APAllWindows()) {
+            if (found) break;
+            APFudaiWalk(win, ^(UIView *v, BOOL *stop) {
+                if (found) { *stop = YES; return; }
+                if (proto && [v conformsToProtocol:proto] &&
+                    v.bounds.size.width > 50 && v.bounds.size.height > 50) { found = v; *stop = YES; }
+            });
+        }
+    }
+    return found;
+}
+
+static void APReopenLotteryPanel(void) {
+    NSString *lotteryId = gFudaiDrawId;
+    if (!lotteryId.length) return;
+    NSString *u = @"sslocal://webcast_lynxview?type=popup&url=https%3A%2F%2Flf-webcast-sourcecdn-tos.bytegecko.com%2Fobj%2Fbyte-gurd-source%2Fwebcast%2Ffalcon%2Fdouyin%2Fmp_live_lynx_lottery%2Flottery_involve%2Findex%2Ftemplate.js&load_taro=0&height_percent=100&width_percent=100&open_animate=0&mask_click_disable=0&lottery_from_source=icon&bdhm_bid=mp_live_lynx&bdhm_pid=lottery_involve&gravity=bottom&rate_height=700";
+    NSMutableString *mu = [NSMutableString stringWithString:u];
+    [mu appendFormat:@"&lottery_id=%@", lotteryId];
+    if (gFudaiRoomId.length) [mu appendFormat:@"&room_id=%@", gFudaiRoomId];
+    if (gFudaiAnchorId.length) [mu appendFormat:@"&anchor_id=%@", gFudaiAnchorId];
+    [mu appendString:@"&is_new_life_lottery=1&lottery_enter_page=livebroadcasting&lottery_enter_method=click_lottery_short_touch_icon&hasInvolved=0&location_permission=false"];
+    NSString *u2 = mu;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        id frag = gLotteryFragment;
+        id ir = nil;
+        @try { ir = [frag valueForKey:@"internalRouter"]; } @catch (NSException *e) {}
+        SEL irs = NSSelectorFromString(@"openHybridWithScheme:eventParams:");
+        BOOL ok = NO;
+        if (ir && [ir respondsToSelector:irs]) {
+            ((void (*)(id, SEL, NSString *, id))objc_msgSend)(ir, irs, u2, nil);
+            ok = YES;
+        }
+        APLog(@"fudai: reopen lottery panel ok=%d lottery=%@", ok, lotteryId);
+    });
+}
+
+static BOOL APFudaiSendCommentViaBridge(UIView *join, NSString *content) {
+    id rawBlk = gCommentCallBlock;
+    if (!rawBlk || !content.length) return NO;
+    UIView *container = APFudaiFindHybridContainer(join);
+    if (!container) { APLog(@"fudai: bridge comment no container"); return NO; }
+    NSDictionary *params = @{@"type": @"text", @"content": content, @"sender": @"",
+                             @"request_source": @"super_lottery", @"version": @"1",
+                             @"room_id": gFudaiRoomId ?: @""};
+    void *raw = (__bridge void *)rawBlk;
+    void (^blk)(id, id, id) = (__bridge void (^)(id, id, id))raw;
+    void (^cb)(long long, id) = ^(long long code, id result) {
+        APLog(@"fudai: bridge comment cb code=%lld result=%@", code, result);
+        if (code == 1) {
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.0 * NSEC_PER_SEC)),
+                           dispatch_get_main_queue(), ^{ APReopenLotteryPanel(); });
+        }
+    };
+    APLog(@"fudai: bridge comment call container=%@ room=%@", NSStringFromClass([container class]), gFudaiRoomId ?: @"?");
+    blk(container, params, cb);
     return YES;
 }
 
@@ -1948,12 +2018,13 @@ static void APFudaiTick(void) {
         NSString *cond = APFudaiFindConditionContent();
         APLog(@"fudai: join cond=%@ bridge=%d block=%d", cond ?: @"?", gBridgeHandler != nil, gCommentCallBlock != nil);
         // 每个福袋（lottery_id + 文案）只发一次评论，避免刷屏被判禁言
-        if (cond && gCommentFragment && !APFudaiConditionDone() && !APFudaiMuted()) {
+        if (cond && !APFudaiConditionDone() && !APFudaiMuted()) {
             NSString *key = [NSString stringWithFormat:@"%@|%@", gFudaiDrawId ?: @"", cond ?: @""];
             if (![APFudaiLastCommentKey isEqualToString:key]) {
                 APFudaiLastCommentKey = key;
-                BOOL sent = APSendLotteryComment(cond);
-                APLog(@"fudai: one-shot comment sent=%d key=%@", sent, key);
+                BOOL viaBridge = APFudaiSendCommentViaBridge(join, cond);
+                BOOL sent = viaBridge ? YES : APSendLotteryComment(cond);
+                APLog(@"fudai: one-shot comment sent=%d viaBridge=%d key=%@", sent, viaBridge, key);
             }
         } else if (APFudaiMuted()) {
             static BOOL loggedMuted = NO;
@@ -2127,7 +2198,7 @@ __attribute__((constructor)) static void DYYYAPFixInit(void) {
     gLock = [[NSLock alloc] init];
 
     NSString *app = [[NSBundle mainBundle] bundleIdentifier];
-    APLog(@"==== DYYYAPFix v3.48 boot app=%@ ====", app);
+    APLog(@"==== DYYYAPFix v3.49 boot app=%@ ====", app);
     if (![app isEqualToString:@"com.ss.iphone.ugc.Aweme"]) return;
 
     APScanAll("ctor");
