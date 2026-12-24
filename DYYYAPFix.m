@@ -1,4 +1,4 @@
-// DYYYAPFix v4.22 — 抖音 41.4「自动播放下一条」修复
+// DYYYAPFix v4.23 — 抖音 41.4「自动播放下一条」修复
 //
 // v1.2 的经验：15 个开关全部 hook 成功，但一条 advance 都没有 —— 抖音用的是
 // 自研 TTVideoEngine + TTMetalView 渲染，不走 AVPlayerLayer，所以
@@ -4016,6 +4016,20 @@ static UIView *APFudaiFindCouponEntry(void) {
     }
     return found;
 }
+static void APFudaiLogVisibleTexts(NSString *tag) {
+    NSMutableArray *arr = [NSMutableArray array];
+    for (UIWindow *win in APAllWindows()) {
+        APFudaiWalk(win, ^(UIView *v, BOOL *stop) {
+            NSString *t = APFudaiText(v);
+            if (!t.length || t.length > 40) return;
+            [arr addObject:[NSString stringWithFormat:@"%@:%@", NSStringFromClass([v class]), t]];
+            if (arr.count >= 60) *stop = YES;
+        });
+    }
+    NSString *j = [arr componentsJoinedByString:@" | "];
+    if (j.length > 1200) j = [j substringToIndex:1200];
+    APLog(@"fudai: %@ visible=[%@]", tag, j);
+}
 static void APFudaiTapCouponClaim(void) {
     NSArray<NSString *> *keys = @[@"立即领取", @"领取优惠券", @"一键领取", @"点击领取", @"免费领取", @"立即抢券", @"立即抢", @"领取", @"抢券"];
     __block UIView *best = nil;
@@ -4033,7 +4047,7 @@ static void APFudaiTapCouponClaim(void) {
             }
         });
     }
-    if (!best) { APLog(@"fudai: coupon claim button not found"); return; }
+    if (!best) { APLog(@"fudai: coupon claim button not found"); APFudaiLogVisibleTexts(@"coupon-notfound"); return; }
     BOOL ok = APFudaiLynxTap(best);
     if (!ok) {
         CGPoint wp = [best convertPoint:CGPointMake(CGRectGetMidX(best.bounds), CGRectGetMidY(best.bounds)) toView:nil];
@@ -4102,7 +4116,7 @@ static void APFudaiTick(void) {
     UIView *join = APFudaiFindJoin();
     if (join) {
         gFudaiEntryTaps = 0;
-        if (lastJoinTap > 0 && CACurrentMediaTime() - lastJoinTap < 30.0) return;
+        if (lastJoinTap > 0 && CACurrentMediaTime() - lastJoinTap < 50.0) return;
         lastJoinTap = CACurrentMediaTime();
         NSString *t = APFudaiText(join);
         NSString *cond = APFudaiFindConditionContent();
@@ -4233,7 +4247,7 @@ static void APFudaiTick(void) {
     if (!entry) { gFudaiEntryTaps = 0; lastEntry = nil; return; }
     if (entry != lastEntry) { gFudaiEntryTaps = 0; lastEntry = entry; }
     if (gFudaiEntryTaps >= 1) return;
-    if (lastEntryTap > 0 && CACurrentMediaTime() - lastEntryTap < 40.0) return;
+    if (lastEntryTap > 0 && CACurrentMediaTime() - lastEntryTap < 80.0) return;
     lastEntryTap = CACurrentMediaTime();
     gFudaiEntryTaps++;
     BOOL ok = APTapView(entry);
@@ -4306,7 +4320,7 @@ __attribute__((constructor)) static void DYYYAPFixInit(void) {
     gLock = [[NSLock alloc] init];
 
     NSString *app = [[NSBundle mainBundle] bundleIdentifier];
-    APLog(@"==== DYYYAPFix v4.22 boot app=%@ ====", app);
+    APLog(@"==== DYYYAPFix v4.23 boot app=%@ ====", app);
     if (![app isEqualToString:@"com.ss.iphone.ugc.Aweme"]) return;
 
     APScanAll("ctor");
