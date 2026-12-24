@@ -1,4 +1,4 @@
-// DYYYAPFix v3.65 — 抖音 41.4「自动播放下一条」修复
+// DYYYAPFix v3.66 — 抖音 41.4「自动播放下一条」修复
 //
 // v1.2 的经验：15 个开关全部 hook 成功，但一条 advance 都没有 —— 抖音用的是
 // 自研 TTVideoEngine + TTMetalView 渲染，不走 AVPlayerLayer，所以
@@ -2538,6 +2538,30 @@ static BOOL APFudaiLynxTap(UIView *join) {
     return NO;
 }
 
+static void APFudaiDumpVisibleTexts(void) {
+    static NSTimeInterval lastDump = 0;
+    NSTimeInterval now = CACurrentMediaTime();
+    if (now - lastDump < 15.0) return;
+    lastDump = now;
+    NSMutableString *out = [NSMutableString string];
+    for (UIWindow *win in APAllWindows()) {
+        [out appendFormat:@"=== WIN %@ %@\n", NSStringFromClass([win class]), NSStringFromCGRect(win.frame)];
+        APFudaiWalk(win, ^(UIView *v, BOOL *stop) {
+            if (v.hidden || v.alpha < 0.01) return;
+            CGRect f = [v convertRect:v.bounds toView:nil];
+            if (f.size.width < 4 || f.size.height < 4) return;
+            NSString *t = APFudaiText(v);
+            if (!t.length) return;
+            if (t.length > 60) t = [t substringToIndex:60];
+            [out appendFormat:@"%@ | %.0f,%.0f %.0fx%.0f | %@\n", NSStringFromClass([v class]), f.origin.x, f.origin.y, f.size.width, f.size.height, t];
+            if (out.length > 150000) { *stop = YES; }
+        });
+    }
+    NSString *path = [NSTemporaryDirectory() stringByAppendingPathComponent:@"DYYYAPFix-texts.txt"];
+    [out writeToFile:path atomically:YES encoding:NSUTF8StringEncoding error:nil];
+    APLog(@"fudai: visible texts dumped len=%ld", (long)out.length);
+}
+
 static void APFudaiCloseResultPopup(void) {
     static NSTimeInterval lastTapAt = 0;
     if (CACurrentMediaTime() - lastTapAt < 2.0) return;
@@ -2576,6 +2600,7 @@ static void APFudaiTick(void) {
 
     // 一次性诊断：无论福袋面板是否已打开都要拿到类信息/桥方法
     APFudaiDumpClassInfo();
+    APFudaiDumpVisibleTexts();
 
     if ((gFudaiDrawAt > 0 && gFudaiDrawAt - CACurrentMediaTime() <= 1.0) || APFudaiFindTextContaining(@"未中奖")) {
         APFudaiCloseResultPopup();
@@ -2786,7 +2811,7 @@ __attribute__((constructor)) static void DYYYAPFixInit(void) {
     gLock = [[NSLock alloc] init];
 
     NSString *app = [[NSBundle mainBundle] bundleIdentifier];
-    APLog(@"==== DYYYAPFix v3.65 boot app=%@ ====", app);
+    APLog(@"==== DYYYAPFix v3.66 boot app=%@ ====", app);
     if (![app isEqualToString:@"com.ss.iphone.ugc.Aweme"]) return;
 
     APScanAll("ctor");
