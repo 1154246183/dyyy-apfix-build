@@ -1,4 +1,4 @@
-// DYYYAPFix v3.70 — 抖音 41.4「自动播放下一条」修复
+// DYYYAPFix v3.71 — 抖音 41.4「自动播放下一条」修复
 //
 // v1.2 的经验：15 个开关全部 hook 成功，但一条 advance 都没有 —— 抖音用的是
 // 自研 TTVideoEngine + TTMetalView 渲染，不走 AVPlayerLayer，所以
@@ -2597,10 +2597,10 @@ static BOOL APFudaiLynxTap(UIView *join) {
     return NO;
 }
 
-static void APFudaiDumpVisibleTexts(void) {
+static void APFudaiDumpVisibleTexts(BOOL force) {
     static NSTimeInterval lastDump = 0;
     NSTimeInterval now = CACurrentMediaTime();
-    if (now - lastDump < 15.0) return;
+    if (!force && now - lastDump < 15.0) return;
     lastDump = now;
     NSMutableString *out = [NSMutableString string];
     for (UIWindow *win in APAllWindows()) {
@@ -2638,10 +2638,30 @@ static void APFudaiCloseResultPopup(void) {
             }
         });
     }
+    BOOL winner = APFudaiFindTextContaining(@"恭喜抽中福袋");
+    if (!btn && winner) {
+        for (UIWindow *win in APAllWindows()) {
+            if (btn) break;
+            APFudaiWalk(win, ^(UIView *v, BOOL *stop) {
+                if (btn) { *stop = YES; return; }
+                NSString *t = APFudaiText(v);
+                if (!t.length || t.length > 12) return;
+                NSString *tr = [t stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+                BOOL isClose = [tr isEqualToString:@"关闭"] || [tr isEqualToString:@"×"] ||
+                               [tr isEqualToString:@"✕"] || [tr isEqualToString:@"X"] ||
+                               [tr isEqualToString:@"x"] || [tr isEqualToString:@"close"];
+                if (isClose) {
+                    CGRect f = [v convertRect:v.bounds toView:nil];
+                    if (f.size.width >= 16 && f.size.height >= 16) { btn = v; *stop = YES; }
+                }
+            });
+        }
+        if (!btn) APFudaiDumpVisibleTexts(YES);
+    }
     if (!btn) { firstSeenAt = 0; return; }
     if (firstSeenAt <= 0) {
         firstSeenAt = CACurrentMediaTime();
-        APLog(@"fudai: result popup seen, closing in 5s");
+        APLog(@"fudai: result popup seen (%@), closing in 5s", winner ? @"winner" : @"lose");
         return;
     }
     if (CACurrentMediaTime() - firstSeenAt < 5.0) return;
@@ -2666,9 +2686,9 @@ static void APFudaiTick(void) {
 
     // 一次性诊断：无论福袋面板是否已打开都要拿到类信息/桥方法
     APFudaiDumpClassInfo();
-    APFudaiDumpVisibleTexts();
+    APFudaiDumpVisibleTexts(NO);
 
-    if ((gFudaiDrawAt > 0 && gFudaiDrawAt - CACurrentMediaTime() <= 1.0) || APFudaiFindTextContaining(@"未中奖")) {
+    if ((gFudaiDrawAt > 0 && gFudaiDrawAt - CACurrentMediaTime() <= 1.0) || APFudaiFindTextContaining(@"未中奖") || APFudaiFindTextContaining(@"恭喜抽中福袋")) {
         APFudaiCloseResultPopup();
     }
 
@@ -2877,7 +2897,7 @@ __attribute__((constructor)) static void DYYYAPFixInit(void) {
     gLock = [[NSLock alloc] init];
 
     NSString *app = [[NSBundle mainBundle] bundleIdentifier];
-    APLog(@"==== DYYYAPFix v3.70 boot app=%@ ====", app);
+    APLog(@"==== DYYYAPFix v3.71 boot app=%@ ====", app);
     if (![app isEqualToString:@"com.ss.iphone.ugc.Aweme"]) return;
 
     APScanAll("ctor");
