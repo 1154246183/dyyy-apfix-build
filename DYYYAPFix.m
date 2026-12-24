@@ -1,4 +1,4 @@
-// DYYYAPFix v4.20 — 抖音 41.4「自动播放下一条」修复
+// DYYYAPFix v4.21 — 抖音 41.4「自动播放下一条」修复
 //
 // v1.2 的经验：15 个开关全部 hook 成功，但一条 advance 都没有 —— 抖音用的是
 // 自研 TTVideoEngine + TTMetalView 渲染，不走 AVPlayerLayer，所以
@@ -45,6 +45,7 @@ static NSInteger gFudaiEntryTaps;
 static NSString *gFudaiDrawId;
 static void APFudaiRestoreVolume(void);
 static void APFudaiDumpVisibleTexts(BOOL force);
+static void APFudaiCouponTick(void);
 static void APInstallEngineHook(void);
 static void APFudaiInstallAudioHooks(void);
 static void APFudaiCollectNested(id root, int depth, NSMutableSet *seen, NSMutableArray *out);
@@ -886,6 +887,12 @@ static IMP gOrigShowArea = NULL;
 static void APHookShowArea(id self, SEL _cmd, id area, id roomId) {
     APLog(@"HOOK showShortTouchArea: area=%@", NSStringFromClass([area class]));
     if (gOrigShowArea) ((void (*)(id, SEL, id, id))gOrigShowArea)(self, _cmd, area, roomId);
+    NSString *desc = nil;
+    @try { desc = [area description]; } @catch (NSException *e) {}
+    if (desc && [desc rangeOfString:@"优惠券"].location != NSNotFound) {
+        APLog(@"fudai: showArea contains 优惠券 -> schedule grab");
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.15 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ APFudaiCouponTick(); });
+    }
 }
 static __weak id gCommentFragment = nil;
 static IMP gOrigCommentMount = NULL;
@@ -3985,6 +3992,66 @@ static void APFudaiCloseResultPopup(void) {
     APLog(@"fudai: close popup %@ text=%@ lynx=%d", NSStringFromClass([btn class]), APFudaiText(btn), lynxOK);
 }
 
+// v4.21: 黄色优惠券临时入口自动抢
+static UIView *APFudaiFindCouponEntry(void) {
+    __block UIView *found = nil;
+    for (UIWindow *win in APAllWindows()) {
+        if (found) break;
+        APFudaiWalk(win, ^(UIView *v, BOOL *stop) {
+            if (found) { *stop = YES; return; }
+            NSString *t = APFudaiText(v);
+            if (!t.length || t.length > 16 || ![t containsString:@"优惠券"]) return;
+            BOOL inMsg = NO;
+            for (UIView *a = v; a; a = a.superview) {
+                NSString *an = NSStringFromClass([a class]);
+                if ([an containsString:@"Message"] || [an containsString:@"Comment"] || [an containsString:@"Chat"]) { inMsg = YES; break; }
+            }
+            if (inMsg) return;
+            UIView *st = v;
+            for (UIView *a = v; a; a = a.superview) {
+                if ([NSStringFromClass([a class]) containsString:@"ConfigurableShortTouchView"]) { st = a; break; }
+            }
+            found = st; *stop = YES;
+        });
+    }
+    return found;
+}
+static void APFudaiTapCouponClaim(void) {
+    NSArray<NSString *> *keys = @[@"立即领取", @"领取优惠券", @"一键领取", @"点击领取", @"免费领取", @"立即抢券", @"立即抢", @"领取", @"抢券"];
+    __block UIView *best = nil;
+    for (UIWindow *win in APAllWindows()) {
+        if (best) break;
+        APFudaiWalk(win, ^(UIView *v, BOOL *stop) {
+            if (best) { *stop = YES; return; }
+            NSString *t = APFudaiText(v);
+            if (!t.length || t.length > 24) return;
+            for (NSString *k in keys) {
+                if ([t containsString:k]) { best = v; *stop = YES; return; }
+            }
+        });
+    }
+    if (!best) { APLog(@"fudai: coupon claim button not found"); return; }
+    BOOL ok = APFudaiLynxTap(best);
+    if (!ok) {
+        CGPoint wp = [best convertPoint:CGPointMake(CGRectGetMidX(best.bounds), CGRectGetMidY(best.bounds)) toView:nil];
+        ok = APFudaiLynxTapAtWindowPoint(wp);
+    }
+    if (!ok) ok = APTapView(best);
+    APLog(@"fudai: coupon claim tap %@ text=%@ ok=%d", NSStringFromClass([best class]), APFudaiText(best), ok);
+}
+static void APFudaiCouponTick(void) {
+    static NSTimeInterval lastTap = 0;
+    if (CACurrentMediaTime() - lastTap < 3.0) return;
+    UIView *cv = APFudaiFindCouponEntry();
+    if (!cv) return;
+    lastTap = CACurrentMediaTime();
+    BOOL ok = APShortTouchClick(cv);
+    APLog(@"fudai: coupon entry tapped ok=%d class=%@", ok, NSStringFromClass([cv class]));
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.6 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        APFudaiTapCouponClaim();
+    });
+}
+
 static void APFudaiTick(void) {
     static NSTimeInterval lastEntryTap = 0;
     static NSTimeInterval lastJoinTap = 0;
@@ -4018,6 +4085,7 @@ static void APFudaiTick(void) {
             }
         }
     }
+    APFudaiCouponTick();
     // 一次性诊断：无论福袋面板是否已打开都要拿到类信息/桥方法
     APFudaiDumpClassInfo();
     APFudaiDumpVisibleTexts(NO);
@@ -4233,7 +4301,7 @@ __attribute__((constructor)) static void DYYYAPFixInit(void) {
     gLock = [[NSLock alloc] init];
 
     NSString *app = [[NSBundle mainBundle] bundleIdentifier];
-    APLog(@"==== DYYYAPFix v4.20 boot app=%@ ====", app);
+    APLog(@"==== DYYYAPFix v4.21 boot app=%@ ====", app);
     if (![app isEqualToString:@"com.ss.iphone.ugc.Aweme"]) return;
 
     APScanAll("ctor");
