@@ -1,4 +1,4 @@
-// DYYYAPFix v4.09 — 抖音 41.4「自动播放下一条」修复
+// DYYYAPFix v4.10 — 抖音 41.4「自动播放下一条」修复
 //
 // v1.2 的经验：15 个开关全部 hook 成功，但一条 advance 都没有 —— 抖音用的是
 // 自研 TTVideoEngine + TTMetalView 渲染，不走 AVPlayerLayer，所以
@@ -2762,6 +2762,14 @@ static void APFudaiMuteForDraw(void) {
         BOOL sOK = [sess setActive:NO withOptions:AVAudioSessionSetActiveOptionNotifyOthersOnDeactivation error:&sErr];
         APLog(@"fudai: session deactivate wasActive=%d ok=%d err=%@", wasActive, sOK, sErr);
     }
+    {
+        Class afd = NSClassFromString(@"AFDMuteHideSysVolumeBootTask");
+        if (afd && [(id)afd respondsToSelector:NSSelectorFromString(@"execute")]) {
+            APLog(@"fudai: calling AFDMuteHideSysVolumeBootTask +execute");
+            ((void (*)(id, SEL))objc_msgSend)((id)afd, NSSelectorFromString(@"execute"));
+            APLog(@"fudai: AFD execute returned");
+        }
+    }
     APLog(@"fudai: app audio muted targets=%ld", (long)gMuteTargets.count);
 }
 
@@ -3813,6 +3821,20 @@ static void APFudaiTick(void) {
         APLog(@"fudai: rate-limited prompt detected, backoff 120s");
         return;
     }
+    {
+        static BOOL dumpedSettingVM = NO;
+        if (!dumpedSettingVM) {
+            id top = APTopVC();
+            NSString *tn = NSStringFromClass([top class]);
+            if ([tn containsString:@"AWEVideoPlaySetting"]) {
+                dumpedSettingVM = YES;
+                id vm = nil;
+                @try { vm = [top valueForKey:@"viewModel"]; } @catch (NSException *e) {}
+                if (vm) APFudaiDumpMethodNames([vm class], @"play-setting-vm");
+                APLog(@"fudai: play-setting top=%@ vm=%@", tn, vm ? NSStringFromClass([vm class]) : @"nil");
+            }
+        }
+    }
     // 一次性诊断：无论福袋面板是否已打开都要拿到类信息/桥方法
     APFudaiDumpClassInfo();
     APFudaiDumpVisibleTexts(NO);
@@ -4028,7 +4050,7 @@ __attribute__((constructor)) static void DYYYAPFixInit(void) {
     gLock = [[NSLock alloc] init];
 
     NSString *app = [[NSBundle mainBundle] bundleIdentifier];
-    APLog(@"==== DYYYAPFix v4.09 boot app=%@ ====", app);
+    APLog(@"==== DYYYAPFix v4.10 boot app=%@ ====", app);
     if (![app isEqualToString:@"com.ss.iphone.ugc.Aweme"]) return;
 
     APScanAll("ctor");
