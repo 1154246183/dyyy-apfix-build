@@ -1986,12 +1986,10 @@ static void APFudaiTimerTick(void) {
         if (CACurrentMediaTime() - lastSessLog > 2.0) {
             lastSessLog = CACurrentMediaTime();
             AVAudioSession *ss = [AVAudioSession sharedInstance];
-            APLog(@"fudai: mute session active=%d cat=%@", ss.isActive, ss.category);
-            if (ss.isActive) {
-                NSError *e = nil;
-                BOOL ok = [ss setActive:NO withOptions:AVAudioSessionSetActiveOptionNotifyOthersOnDeactivation error:&e];
-                APLog(@"fudai: re-deactivate=%d err=%@", ok, e.localizedDescription ?: @"-");
-            }
+            APLog(@"fudai: mute session cat=%@", ss.category);
+            NSError *e = nil;
+            BOOL ok = [ss setActive:NO withOptions:AVAudioSessionSetActiveOptionNotifyOthersOnDeactivation error:&e];
+            APLog(@"fudai: re-deactivate=%d err=%@", ok, e.localizedDescription ?: @"-");
         }
     }
     if (!gFudaiTenWarned && left <= 10.0 && left > -2.0) {
