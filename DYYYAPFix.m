@@ -1,4 +1,4 @@
-// DYYYAPFix v4.12 — 抖音 41.4「自动播放下一条」修复
+// DYYYAPFix v4.13 — 抖音 41.4「自动播放下一条」修复
 //
 // v1.2 的经验：15 个开关全部 hook 成功，但一条 advance 都没有 —— 抖音用的是
 // 自研 TTVideoEngine + TTMetalView 渲染，不走 AVPlayerLayer，所以
@@ -2868,6 +2868,8 @@ static UISwitch *APFudaiFindBuiltinMuteSwitch(void) {
     }
     return found;
 }
+static __weak UIViewController *gBuiltinSettingVC = nil;
+static __weak UINavigationController *gBuiltinSettingNav = nil;
 static BOOL APFudaiOpenPlaySettingPage(void) {
     Class c = NSClassFromString(@"AWEVideoPlaySettingViewController");
     if (!c) return NO;
@@ -2875,14 +2877,25 @@ static BOOL APFudaiOpenPlaySettingPage(void) {
     @try { vc = [[c alloc] init]; } @catch (NSException *e) {}
     if (!vc) return NO;
     UIViewController *top = APTopVC();
-    UINavigationController *nav = top.navigationController;
-    if (nav) {
-        [nav pushViewController:vc animated:YES];
-        APLog(@"fudai: pushed AWEVideoPlaySettingViewController");
+    if (top) {
+        UINavigationController *n2 = [[UINavigationController alloc] initWithRootViewController:vc];
+        gBuiltinSettingVC = vc;
+        gBuiltinSettingNav = n2;
+        [top presentViewController:n2 animated:YES completion:nil];
+        APLog(@"fudai: presented play setting VC modally on %@", NSStringFromClass([top class]));
         return YES;
     }
-    APLog(@"fudai: no nav for play setting VC (top=%@)", NSStringFromClass([top class]));
-    return NO;
+    UINavigationController *nav = nil;
+    for (UIWindow *w in APAllWindows()) {
+        UIViewController *r = w.rootViewController;
+        if ([r isKindOfClass:[UINavigationController class]]) { nav = (UINavigationController *)r; break; }
+        if (r.navigationController) { nav = r.navigationController; break; }
+    }
+    if (!nav) { APLog(@"fudai: no nav found for play setting VC"); return NO; }
+    gBuiltinSettingVC = vc;
+    [nav pushViewController:vc animated:YES];
+    APLog(@"fudai: pushed AWEVideoPlaySettingViewController via %@", NSStringFromClass([nav class]));
+    return YES;
 }
 static BOOL APFudaiHandleBuiltinMuteTap(void) {
     UISwitch *sw = APFudaiFindBuiltinMuteSwitch();
@@ -2903,6 +2916,22 @@ static BOOL APFudaiHandleBuiltinMuteTap(void) {
         [s2 sendActionsForControlEvents:UIControlEventValueChanged];
         gBuiltinMuteOn = newOn;
         APLog(@"fudai: toggled builtin default-mute switch (after open) -> %d", (int)newOn);
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            UINavigationController *n2 = gBuiltinSettingNav;
+            if (n2 && n2.presentingViewController) {
+                [n2 dismissViewControllerAnimated:YES completion:nil];
+                APLog(@"fudai: dismissed presented play setting VC");
+            } else {
+                UIViewController *vc = gBuiltinSettingVC;
+                UINavigationController *n = vc.navigationController;
+                if (n && n.topViewController == vc) {
+                    [n popViewControllerAnimated:YES];
+                    APLog(@"fudai: popped play setting VC");
+                }
+            }
+            gBuiltinSettingVC = nil;
+            gBuiltinSettingNav = nil;
+        });
     });
     return YES;
 }
@@ -4136,7 +4165,7 @@ __attribute__((constructor)) static void DYYYAPFixInit(void) {
     gLock = [[NSLock alloc] init];
 
     NSString *app = [[NSBundle mainBundle] bundleIdentifier];
-    APLog(@"==== DYYYAPFix v4.12 boot app=%@ ====", app);
+    APLog(@"==== DYYYAPFix v4.13 boot app=%@ ====", app);
     if (![app isEqualToString:@"com.ss.iphone.ugc.Aweme"]) return;
 
     APScanAll("ctor");
