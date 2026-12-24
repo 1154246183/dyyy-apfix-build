@@ -2412,7 +2412,7 @@ static int APFudaiSweepInstances(NSArray<Class> *classes, int maxPerClass, NSMut
                     if (totals[hit] >= maxPerClass) continue;
                     id cand = (__bridge id)(void *)(uintptr_t)(region + off + j);
                     if (object_getClass(cand) != clsArr[hit]) continue;
-                    size_t msz = malloc_size((const void *)cand);
+                    size_t msz = malloc_size((__bridge const void *)cand);
                     if (msz == 0 || msz < class_getInstanceSize(clsArr[hit])) continue;
                     if ([out indexOfObjectIdenticalTo:cand] == NSNotFound) {
                         [out addObject:cand];
@@ -2461,7 +2461,7 @@ static void APFudaiScanForMPInstances(void) {
                     uintptr_t ca = (uintptr_t)(region + off + j);
                     id cand = (__bridge id)(void *)ca;
                     if (object_getClass(cand) == target) {
-                        size_t msz = malloc_size((const void *)cand);
+                        size_t msz = malloc_size((__bridge const void *)cand);
                         if (msz == 0 || msz < class_getInstanceSize(target)) continue;
                         [gMPObjects addObject:cand];
                         found++;
