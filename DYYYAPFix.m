@@ -1764,11 +1764,11 @@ static void APZoneEnum(task_t task, void *context, unsigned type, vm_range_t *ra
         uintptr_t isa = *(uintptr_t *)addr;
         if (isa < 0x100000) continue;
         if (![gHeapValidClasses containsObject:@(isa)]) continue;
-        Class c = (Class)isa;
+        Class c = (__bridge Class)isa;
         const char *nm = class_getName(c);
         if (!nm) continue;
         if (!(strstr(nm, "Player") || strstr(nm, "TTVideoEngine") || strstr(nm, "Audio") || strstr(nm, "Stream"))) continue;
-        id obj = (id)addr;
+        id obj = (__bridge id)addr;
         if (gHeapPlayers.count > 300) return;
         if (![gHeapPlayers containsObject:obj]) [gHeapPlayers addObject:obj];
     }
