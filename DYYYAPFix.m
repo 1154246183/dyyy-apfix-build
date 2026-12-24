@@ -1,4 +1,4 @@
-// DYYYAPFix v3.88 — 抖音 41.4「自动播放下一条」修复
+// DYYYAPFix v3.89 — 抖音 41.4「自动播放下一条」修复
 //
 // v1.2 的经验：15 个开关全部 hook 成功，但一条 advance 都没有 —— 抖音用的是
 // 自研 TTVideoEngine + TTMetalView 渲染，不走 AVPlayerLayer，所以
@@ -1672,6 +1672,7 @@ static NSString *APDigitsAfter(NSString *s, NSString *key) {
 }
 
 static BOOL gFudaiVolumeMuted = NO;
+static BOOL gFudaiManualMuted = NO;
 static NSMutableArray *gMuteTargets = nil;
 static NSHashTable *gEngineTable = nil;
 static IMP gOrigTTVEAlloc = NULL;
@@ -2170,7 +2171,7 @@ static void APFudaiMuteForDraw(void) {
 }
 
 static void APFudaiRestoreVolume(void) {
-    if (!gFudaiVolumeMuted) return;
+    if (!gFudaiVolumeMuted || gFudaiManualMuted) return;
     for (NSDictionary *d in gMuteTargets) {
         id obj = d[@"obj"];
         NSNumber *v = d[@"vol"];
@@ -2200,6 +2201,7 @@ static BOOL APFudaiAutoEnabled(void) {
 
 static UIWindow *gFudaiToggleWin = nil;
 static UIButton *gFudaiToggleBtn = nil;
+static UIButton *gFudaiMuteBtn = nil;
 static id gFudaiToggleTarget = nil;
 
 static void APFudaiRefreshToggleUI(void) {
@@ -2209,6 +2211,13 @@ static void APFudaiRefreshToggleUI(void) {
     gFudaiToggleBtn.backgroundColor = on
         ? [UIColor colorWithRed:0.10 green:0.70 blue:0.32 alpha:0.90]
         : [UIColor colorWithRed:0.30 green:0.30 blue:0.32 alpha:0.85];
+    if (gFudaiMuteBtn) {
+        BOOL muted = gFudaiVolumeMuted;
+        [gFudaiMuteBtn setTitle:(muted ? @"静音:开" : @"静音:关") forState:UIControlStateNormal];
+        gFudaiMuteBtn.backgroundColor = muted
+            ? [UIColor colorWithRed:0.85 green:0.25 blue:0.25 alpha:0.92]
+            : [UIColor colorWithRed:0.30 green:0.30 blue:0.32 alpha:0.85];
+    }
 }
 
 @interface APFudaiToggleTarget : NSObject
@@ -2220,6 +2229,17 @@ static void APFudaiRefreshToggleUI(void) {
     if (!on) APFudaiRestoreVolume();
     APFudaiRefreshToggleUI();
     APLog(@"fudai: auto toggled=%d", on);
+}
+- (void)onMuteTap {
+    if (gFudaiVolumeMuted) {
+        gFudaiManualMuted = NO;
+        APFudaiRestoreVolume();
+    } else {
+        APFudaiMuteForDraw();
+        if (gFudaiVolumeMuted) gFudaiManualMuted = YES;
+    }
+    APFudaiRefreshToggleUI();
+    APLog(@"fudai: manual mute button muted=%d manual=%d", gFudaiVolumeMuted, gFudaiManualMuted);
 }
 - (void)onPan:(UIPanGestureRecognizer *)g {
     if (!gFudaiToggleWin) return;
@@ -2240,7 +2260,7 @@ static void APFudaiRefreshToggleUI(void) {
 static void APFudaiInstallToggle(void) {
     if (gFudaiToggleWin) return;
     CGRect sb = [UIScreen mainScreen].bounds;
-    UIWindow *w = [[UIWindow alloc] initWithFrame:CGRectMake(sb.size.width - 104, 70, 96, 30)];
+    UIWindow *w = [[UIWindow alloc] initWithFrame:CGRectMake(sb.size.width - 104, 70, 96, 66)];
     w.windowLevel = UIWindowLevelAlert + 50;
     w.backgroundColor = [UIColor clearColor];
     for (UIWindow *win in APAllWindows()) { if (win.windowScene) { w.windowScene = win.windowScene; break; } }
@@ -2258,6 +2278,18 @@ static void APFudaiInstallToggle(void) {
     UIPanGestureRecognizer *pan = [[UIPanGestureRecognizer alloc] initWithTarget:gFudaiToggleTarget action:@selector(onPan:)];
     [b addGestureRecognizer:pan];
     [vc.view addSubview:b];
+    UIButton *b2 = [UIButton buttonWithType:UIButtonTypeCustom];
+    b2.frame = CGRectMake(0, 36, 96, 30);
+    b2.layer.cornerRadius = 15;
+    b2.layer.masksToBounds = YES;
+    b2.titleLabel.font = [UIFont systemFontOfSize:12 weight:UIFontWeightMedium];
+    [b2 setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+    [b2 setTitle:@"静音:关" forState:UIControlStateNormal];
+    [b2 addTarget:gFudaiToggleTarget action:@selector(onMuteTap) forControlEvents:UIControlEventTouchUpInside];
+    UIPanGestureRecognizer *pan2 = [[UIPanGestureRecognizer alloc] initWithTarget:gFudaiToggleTarget action:@selector(onPan:)];
+    [b2 addGestureRecognizer:pan2];
+    [vc.view addSubview:b2];
+    gFudaiMuteBtn = b2;
     gFudaiToggleWin = w;
     gFudaiToggleBtn = b;
     APFudaiRefreshToggleUI();
@@ -2318,8 +2350,8 @@ static void APFudaiMuteKeeper(void) {
 }
 
 static void APFudaiTimerTick(void) {
-    if (!APFudaiAutoEnabled()) return;
     APFudaiMuteKeeper();
+    if (!APFudaiAutoEnabled()) return;
     if (gFudaiDrawAt <= 0) return;
     NSTimeInterval left = gFudaiDrawAt - CACurrentMediaTime();
     BOOL active = ([UIApplication sharedApplication].applicationState == UIApplicationStateActive);
@@ -3349,7 +3381,7 @@ __attribute__((constructor)) static void DYYYAPFixInit(void) {
     gLock = [[NSLock alloc] init];
 
     NSString *app = [[NSBundle mainBundle] bundleIdentifier];
-    APLog(@"==== DYYYAPFix v3.88 boot app=%@ ====", app);
+    APLog(@"==== DYYYAPFix v3.89 boot app=%@ ====", app);
     if (![app isEqualToString:@"com.ss.iphone.ugc.Aweme"]) return;
 
     APScanAll("ctor");
