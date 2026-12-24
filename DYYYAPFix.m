@@ -1,4 +1,4 @@
-// DYYYAPFix v3.75 — 抖音 41.4「自动播放下一条」修复
+// DYYYAPFix v3.76 — 抖音 41.4「自动播放下一条」修复
 //
 // v1.2 的经验：15 个开关全部 hook 成功，但一条 advance 都没有 —— 抖音用的是
 // 自研 TTVideoEngine + TTMetalView 渲染，不走 AVPlayerLayer，所以
@@ -1691,6 +1691,18 @@ static void APHookTVESetMuted(id self, SEL _cmd, BOOL m) {
     if (gOrigTVESetMuted) ((void (*)(id, SEL, BOOL))gOrigTVESetMuted)(self, _cmd, mm);
 }
 
+static IMP gOrigTVESetUserVol = NULL;
+static void APHookTVESetUserVolF(id self, SEL _cmd, float v) {
+    if (self && gEngineTable) [gEngineTable addObject:self];
+    float vv = gFudaiVolumeMuted ? 0.0f : v;
+    if (gOrigTVESetUserVol) ((void (*)(id, SEL, float))gOrigTVESetUserVol)(self, _cmd, vv);
+}
+static void APHookTVESetUserVolD(id self, SEL _cmd, double v) {
+    if (self && gEngineTable) [gEngineTable addObject:self];
+    double vv = gFudaiVolumeMuted ? 0.0 : v;
+    if (gOrigTVESetUserVol) ((void (*)(id, SEL, double))gOrigTVESetUserVol)(self, _cmd, vv);
+}
+
 static void APInstallEngineHook(void) {
     if (gEngineHookTried) return;
     gEngineHookTried = YES;
@@ -1723,6 +1735,13 @@ static void APInstallEngineHook(void) {
     if (msm) {
         APLog(@"fudai: TTVideoEngine setMuted enc=%s", method_getTypeEncoding(msm));
         gOrigTVESetMuted = method_setImplementation(msm, (IMP)APHookTVESetMuted);
+    }
+    Method msu = class_getInstanceMethod(c, NSSelectorFromString(@"setUserSetVolume:"));
+    if (msu) {
+        const char *enc = method_getTypeEncoding(msu);
+        APLog(@"fudai: TTVideoEngine setUserSetVolume enc=%s", enc);
+        if (enc && strstr(enc, "d")) gOrigTVESetUserVol = method_setImplementation(msu, (IMP)APHookTVESetUserVolD);
+        else gOrigTVESetUserVol = method_setImplementation(msu, (IMP)APHookTVESetUserVolF);
     }
     Class tap = NSClassFromString(@"TTAVPlayer");
     if (tap) {
@@ -1908,14 +1927,6 @@ static void APFudaiMuteForDraw(void) {
         NSError *ae = nil;
         BOOL ok = [sess setActive:NO withOptions:AVAudioSessionSetActiveOptionNotifyOthersOnDeactivation error:&ae];
         APLog(@"fudai: audio session deactivate=%d err=%@", ok, ae.localizedDescription ?: @"-");
-        if (!ok) {
-            NSError *ae2 = nil;
-            BOOL on = [sess setActive:YES withOptions:0 error:&ae2];
-            APLog(@"fudai: audio session force-activate=%d err=%@", on, ae2.localizedDescription ?: @"-");
-            NSError *ae3 = nil;
-            BOOL ok2 = [sess setActive:NO withOptions:AVAudioSessionSetActiveOptionNotifyOthersOnDeactivation error:&ae3];
-            APLog(@"fudai: audio session deactivate retry=%d err=%@", ok2, ae3.localizedDescription ?: @"-");
-        }
     } @catch (NSException *e) { APLog(@"fudai: audio session deactivate exc=%@", e.name); }
 }
 
@@ -2693,6 +2704,26 @@ static void APFudaiDumpVisibleTexts(BOOL force) {
     APLog(@"fudai: visible texts dumped len=%ld", (long)out.length);
 }
 
+static UIView *APFudaiFindWinnerCloseButton(void) {
+    __block UIView *found = nil;
+    for (UIWindow *win in APAllWindows()) {
+        if (found) break;
+        CGFloat W = win.bounds.size.width;
+        APFudaiWalk(win, ^(UIView *v, BOOL *stop) {
+            if (found) { *stop = YES; return; }
+            NSString *cn = NSStringFromClass([v class]);
+            if ([cn rangeOfString:@"ImageView"].location == NSNotFound) return;
+            CGRect f = [v convertRect:v.bounds toView:nil];
+            if (f.size.width < 20 || f.size.width > 50) return;
+            if (f.size.height < 20 || f.size.height > 50) return;
+            if (fabs(CGRectGetMidX(f) - W / 2.0) > 30.0) return;
+            if (CGRectGetMidY(f) < 580.0) return;
+            found = v; *stop = YES;
+        });
+    }
+    return found;
+}
+
 static void APFudaiCloseResultPopup(void) {
     static NSTimeInterval lastTapAt = 0;
     static NSTimeInterval firstSeenAt = 0;
@@ -2728,6 +2759,7 @@ static void APFudaiCloseResultPopup(void) {
                 }
             });
         }
+        if (!btn) btn = APFudaiFindWinnerCloseButton();
         if (!btn) APFudaiDumpVisibleTexts(YES);
     }
     if (!btn) { firstSeenAt = 0; return; }
@@ -2969,7 +3001,7 @@ __attribute__((constructor)) static void DYYYAPFixInit(void) {
     gLock = [[NSLock alloc] init];
 
     NSString *app = [[NSBundle mainBundle] bundleIdentifier];
-    APLog(@"==== DYYYAPFix v3.75 boot app=%@ ====", app);
+    APLog(@"==== DYYYAPFix v3.76 boot app=%@ ====", app);
     if (![app isEqualToString:@"com.ss.iphone.ugc.Aweme"]) return;
 
     APScanAll("ctor");
