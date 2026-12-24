@@ -1,4 +1,4 @@
-// DYYYAPFix v3.57 — 抖音 41.4「自动播放下一条」修复
+// DYYYAPFix v3.58 — 抖音 41.4「自动播放下一条」修复
 //
 // v1.2 的经验：15 个开关全部 hook 成功，但一条 advance 都没有 —— 抖音用的是
 // 自研 TTVideoEngine + TTMetalView 渲染，不走 AVPlayerLayer，所以
@@ -35,6 +35,7 @@ static NSTimeInterval gFudaiDrawAt;
 static BOOL gFudaiPreWarned;
 static BOOL gFudaiEndWarned;
 static BOOL gFudaiSecondWarned;
+static BOOL gFudaiTenWarned;
 static NSString *gFudaiDrawId;
 static void APFudaiRestoreVolume(void);
 static void APInstallEngineHook(void);
@@ -1162,6 +1163,7 @@ static BOOL APShortTouchClick(UIView *view) {
                         gFudaiPreWarned = NO;
                         gFudaiEndWarned = NO;
                         gFudaiSecondWarned = NO;
+                        gFudaiTenWarned = NO;
                         APFudaiRestoreVolume();
                     }
                     gFudaiDrawAt = CACurrentMediaTime() + (draw - cur);
@@ -1472,6 +1474,7 @@ static NSTimeInterval gFudaiDrawAt = 0;   // CACurrentMediaTime 基准的到点�
 static BOOL gFudaiPreWarned = NO;
 static BOOL gFudaiEndWarned = NO;
 static BOOL gFudaiSecondWarned = NO;
+static BOOL gFudaiTenWarned = NO;
 static NSString *gFudaiDrawId = nil;
 
 static NSString *APDigitsAfter(NSString *s, NSString *key) {
@@ -1571,6 +1574,77 @@ static void APFudaiRestoreVolume(void) {
     APLog(@"fudai: app audio restored targets=%ld", (long)gMuteTargets.count);
 }
 
+static BOOL APFudaiAutoEnabled(void) {
+    return [[NSUserDefaults standardUserDefaults] boolForKey:@"DYYYAPFixFudaiAuto"];
+}
+
+static UIWindow *gFudaiToggleWin = nil;
+static UIButton *gFudaiToggleBtn = nil;
+static id gFudaiToggleTarget = nil;
+
+static void APFudaiRefreshToggleUI(void) {
+    if (!gFudaiToggleBtn) return;
+    BOOL on = APFudaiAutoEnabled();
+    [gFudaiToggleBtn setTitle:(on ? @"自动:开" : @"自动:关") forState:UIControlStateNormal];
+    gFudaiToggleBtn.backgroundColor = on
+        ? [UIColor colorWithRed:0.10 green:0.70 blue:0.32 alpha:0.90]
+        : [UIColor colorWithRed:0.30 green:0.30 blue:0.32 alpha:0.85];
+}
+
+@interface APFudaiToggleTarget : NSObject
+@end
+@implementation APFudaiToggleTarget
+- (void)onTap {
+    BOOL on = !APFudaiAutoEnabled();
+    [[NSUserDefaults standardUserDefaults] setBool:on forKey:@"DYYYAPFixFudaiAuto"];
+    if (!on) APFudaiRestoreVolume();
+    APFudaiRefreshToggleUI();
+    APLog(@"fudai: auto toggled=%d", on);
+}
+- (void)onPan:(UIPanGestureRecognizer *)g {
+    if (!gFudaiToggleWin) return;
+    CGPoint t = [g translationInView:gFudaiToggleWin];
+    CGRect f = gFudaiToggleWin.frame;
+    f.origin.x += t.x;
+    f.origin.y += t.y;
+    CGRect sb = [UIScreen mainScreen].bounds;
+    if (f.origin.x < 0) f.origin.x = 0;
+    if (f.origin.x > sb.size.width - f.size.width) f.origin.x = sb.size.width - f.size.width;
+    if (f.origin.y < 24) f.origin.y = 24;
+    if (f.origin.y > sb.size.height - f.size.height - 16) f.origin.y = sb.size.height - f.size.height - 16;
+    gFudaiToggleWin.frame = f;
+    [g setTranslation:CGPointZero inView:gFudaiToggleWin];
+}
+@end
+
+static void APFudaiInstallToggle(void) {
+    if (gFudaiToggleWin) return;
+    CGRect sb = [UIScreen mainScreen].bounds;
+    UIWindow *w = [[UIWindow alloc] initWithFrame:CGRectMake(sb.size.width - 104, 70, 96, 30)];
+    w.windowLevel = UIWindowLevelAlert + 50;
+    w.backgroundColor = [UIColor clearColor];
+    for (UIWindow *win in APAllWindows()) { if (win.windowScene) { w.windowScene = win.windowScene; break; } }
+    UIViewController *vc = [[UIViewController alloc] init];
+    vc.view.backgroundColor = [UIColor clearColor];
+    w.rootViewController = vc;
+    UIButton *b = [UIButton buttonWithType:UIButtonTypeCustom];
+    b.frame = w.bounds;
+    b.layer.cornerRadius = 15;
+    b.layer.masksToBounds = YES;
+    b.titleLabel.font = [UIFont systemFontOfSize:12 weight:UIFontWeightMedium];
+    [b setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+    gFudaiToggleTarget = [[APFudaiToggleTarget alloc] init];
+    [b addTarget:gFudaiToggleTarget action:@selector(onTap) forControlEvents:UIControlEventTouchUpInside];
+    UIPanGestureRecognizer *pan = [[UIPanGestureRecognizer alloc] initWithTarget:gFudaiToggleTarget action:@selector(onPan:)];
+    [b addGestureRecognizer:pan];
+    [vc.view addSubview:b];
+    gFudaiToggleWin = w;
+    gFudaiToggleBtn = b;
+    APFudaiRefreshToggleUI();
+    w.hidden = NO;
+    APLog(@"fudai: toggle installed");
+}
+
 static void APBringAppToFront(void) {
     NSString *flag = [NSTemporaryDirectory() stringByAppendingPathComponent:@"DYYYAPFix-fg.flag"];
     NSError *we = nil;
@@ -1602,11 +1676,17 @@ static void APBringAppToFront(void) {
 }
 
 static void APFudaiTimerTick(void) {
+    if (!APFudaiAutoEnabled()) return;
     if (gFudaiDrawAt <= 0) return;
     NSTimeInterval left = gFudaiDrawAt - CACurrentMediaTime();
     BOOL active = ([UIApplication sharedApplication].applicationState == UIApplicationStateActive);
     if (gFudaiVolumeMuted && left <= 10.0) {
         APFudaiRestoreVolume();
+    }
+    if (!gFudaiTenWarned && left <= 10.0 && left > -2.0) {
+        gFudaiTenWarned = YES;
+        APLog(@"fudai: 10s before draw left=%.1f active=%d", left, active);
+        APBringAppToFront();
     }
     if (!gFudaiPreWarned && left <= 5.0 && left > -2.0) {
         gFudaiPreWarned = YES;
@@ -2238,6 +2318,7 @@ static void APFudaiTick(void) {
     static UIView *lastEntry = nil;
     static NSTimeInterval lastScan = 0;
 
+    if (!APFudaiAutoEnabled()) return;
     if ([UIApplication sharedApplication].applicationState != UIApplicationStateActive) return;
     NSTimeInterval scanNow = CACurrentMediaTime();
     if (scanNow - lastScan < 1.0) return;
@@ -2459,7 +2540,7 @@ __attribute__((constructor)) static void DYYYAPFixInit(void) {
     gLock = [[NSLock alloc] init];
 
     NSString *app = [[NSBundle mainBundle] bundleIdentifier];
-    APLog(@"==== DYYYAPFix v3.57 boot app=%@ ====", app);
+    APLog(@"==== DYYYAPFix v3.58 boot app=%@ ====", app);
     if (![app isEqualToString:@"com.ss.iphone.ugc.Aweme"]) return;
 
     APScanAll("ctor");
@@ -2496,6 +2577,7 @@ __attribute__((constructor)) static void DYYYAPFixInit(void) {
                      });
                      dispatch_resume(gTimer);
                      APLog(@"poll timer started (live limit %.0fs)", APLiveLimitSeconds());
+                     APFudaiInstallToggle();
 
                      // 自检：启动 1.5s 后确认 tick 真的在跑
                      dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.5 * NSEC_PER_SEC)),
