@@ -1535,7 +1535,7 @@ static BOOL APSendLotteryComment(NSString *content) {
 
 static UIView *APFudaiFindHybridContainer(UIView *start) {
     Protocol *proto = NSProtocolFromString(@"IESLiveHybridContainerProtocol");
-    UIView *found = nil;
+    __block UIView *found = nil;
     for (UIView *v = start; v; v = v.superview) {
         if (proto && [v conformsToProtocol:proto]) { found = v; break; }
     }
