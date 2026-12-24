@@ -1,4 +1,4 @@
-// DYYYAPFix v4.18 — 抖音 41.4「自动播放下一条」修复
+// DYYYAPFix v4.19 — 抖音 41.4「自动播放下一条」修复
 //
 // v1.2 的经验：15 个开关全部 hook 成功，但一条 advance 都没有 —— 抖音用的是
 // 自研 TTVideoEngine + TTMetalView 渲染，不走 AVPlayerLayer，所以
@@ -4062,7 +4062,7 @@ static void APFudaiTick(void) {
                 lastLynxTapAt = CACurrentMediaTime();
                 lynxOK = APFudaiLynxTap(join);
                 APLog(@"fudai: lynxtap key=%@ attempt %ld ok=%d", lkey, (long)lynxTapCount, lynxOK);
-                if (lynxOK) APFudaiMuteForDraw();
+                // v4.19: 抢福袋后不再自动静音（用户改用「静音:开/关」按钮的抖音自带「默认静音」设置）
             }
         }
         BOOL ok = lynxOK;
@@ -4234,7 +4234,7 @@ __attribute__((constructor)) static void DYYYAPFixInit(void) {
     gLock = [[NSLock alloc] init];
 
     NSString *app = [[NSBundle mainBundle] bundleIdentifier];
-    APLog(@"==== DYYYAPFix v4.18 boot app=%@ ====", app);
+    APLog(@"==== DYYYAPFix v4.19 boot app=%@ ====", app);
     if (![app isEqualToString:@"com.ss.iphone.ugc.Aweme"]) return;
 
     APScanAll("ctor");
