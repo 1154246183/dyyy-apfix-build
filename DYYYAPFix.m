@@ -1,4 +1,4 @@
-// DYYYAPFix v3.52 — 抖音 41.4「自动播放下一条」修复
+// DYYYAPFix v3.53 — 抖音 41.4「自动播放下一条」修复
 //
 // v1.2 的经验：15 个开关全部 hook 成功，但一条 advance 都没有 —— 抖音用的是
 // 自研 TTVideoEngine + TTMetalView 渲染，不走 AVPlayerLayer，所以
@@ -36,6 +36,7 @@ static BOOL gFudaiPreWarned;
 static BOOL gFudaiEndWarned;
 static BOOL gFudaiSecondWarned;
 static NSString *gFudaiDrawId;
+static void APFudaiRestoreVolume(void);
 static NSString *gFudaiRoomId;
 static NSString *gFudaiAnchorId;
 static NSString *APDigitsAfter(NSString *s, NSString *key);
@@ -1160,6 +1161,7 @@ static BOOL APShortTouchClick(UIView *view) {
                         gFudaiPreWarned = NO;
                         gFudaiEndWarned = NO;
                         gFudaiSecondWarned = NO;
+                        APFudaiRestoreVolume();
                     }
                     gFudaiDrawAt = CACurrentMediaTime() + (draw - cur);
                     APLog(@"fudai: draw timer set remain=%.0fs lottery=%@", draw - cur, lotteryId ?: @"?");
@@ -1483,6 +1485,79 @@ static NSString *APDigitsAfter(NSString *s, NSString *key) {
     return nil;
 }
 
+static BOOL gFudaiVolumeMuted = NO;
+static float gFudaiSavedVolume = -1.0f;
+
+static id APFudaiAVSystemController(void) {
+    static id sys = nil;
+    static BOOL tried = NO;
+    if (!tried) {
+        tried = YES;
+        dlopen("/System/Library/PrivateFrameworks/MediaExperience.framework/MediaExperience", RTLD_NOW);
+        Class c = NSClassFromString(@"AVSystemController");
+        if (c) {
+            SEL s = NSSelectorFromString(@"sharedAVSystemController");
+            if ([c respondsToSelector:s]) sys = ((id (*)(id, SEL))objc_msgSend)(c, s);
+        }
+        APLog(@"fudai: avsc=%@", sys ? NSStringFromClass([sys class]) : @"nil");
+    }
+    return sys;
+}
+
+static BOOL APFudaiGetMediaVolume(float *out) {
+    id sys = APFudaiAVSystemController();
+    if (!sys || !out) return NO;
+    SEL sel = NSSelectorFromString(@"getVolume:forCategory:");
+    if (![sys respondsToSelector:sel]) return NO;
+    NSMethodSignature *sig = [sys methodSignatureForSelector:sel];
+    if (!sig) return NO;
+    NSInvocation *inv = [NSInvocation invocationWithMethodSignature:sig];
+    inv.target = sys; inv.selector = sel;
+    NSString *cat = @"Audio/Video";
+    float val = -1.0f; float *pv = &val;
+    [inv setArgument:&cat atIndex:2];
+    [inv setArgument:&pv atIndex:3];
+    [inv invoke];
+    *out = val;
+    return val >= 0.0f;
+}
+
+static void APFudaiSetMediaVolume(float v) {
+    id sys = APFudaiAVSystemController();
+    if (!sys) return;
+    SEL sel = NSSelectorFromString(@"setVolumeTo:forCategory:");
+    if (![sys respondsToSelector:sel]) return;
+    NSMethodSignature *sig = [sys methodSignatureForSelector:sel];
+    if (!sig) return;
+    NSInvocation *inv = [NSInvocation invocationWithMethodSignature:sig];
+    inv.target = sys; inv.selector = sel;
+    NSString *cat = @"Audio/Video";
+    [inv setArgument:&v atIndex:2];
+    [inv setArgument:&cat atIndex:3];
+    [inv invoke];
+}
+
+static void APFudaiMuteForDraw(void) {
+    if (gFudaiVolumeMuted) return;
+    float cur = -1.0f;
+    BOOL ok = APFudaiGetMediaVolume(&cur);
+    APLog(@"fudai: mute volume cur=%.2f ok=%d", cur, ok);
+    if (!ok) return;
+    gFudaiSavedVolume = cur;
+    APFudaiSetMediaVolume(0.0f);
+    gFudaiVolumeMuted = YES;
+    APLog(@"fudai: volume muted saved=%.2f", cur);
+}
+
+static void APFudaiRestoreVolume(void) {
+    if (!gFudaiVolumeMuted) return;
+    float v = gFudaiSavedVolume;
+    if (v < 0.0f) v = 0.8f;
+    APFudaiSetMediaVolume(v);
+    gFudaiVolumeMuted = NO;
+    APLog(@"fudai: volume restored=%.2f", v);
+}
+
 static void APBringAppToFront(void) {
     NSString *flag = [NSTemporaryDirectory() stringByAppendingPathComponent:@"DYYYAPFix-fg.flag"];
     NSError *we = nil;
@@ -1530,6 +1605,7 @@ static void APFudaiTimerTick(void) {
     if (!gFudaiEndWarned && left <= 0.0) {
         gFudaiEndWarned = YES;
         APLog(@"fudai: draw time reached left=%.1f active=%d", left, active);
+        APFudaiRestoreVolume();
         APBringAppToFront();
     }
 }
@@ -2116,6 +2192,29 @@ static BOOL APFudaiLynxTap(UIView *join) {
     return NO;
 }
 
+static void APFudaiCloseResultPopup(void) {
+    static NSTimeInterval lastTapAt = 0;
+    if (CACurrentMediaTime() - lastTapAt < 2.0) return;
+    __block UIView *btn = nil;
+    for (UIWindow *win in APAllWindows()) {
+        if (btn) break;
+        APFudaiWalk(win, ^(UIView *v, BOOL *stop) {
+            if (btn) { *stop = YES; return; }
+            NSString *t = APFudaiText(v);
+            if (!t.length) return;
+            if ([t containsString:@"我知道了"]) {
+                CGRect f = [v convertRect:v.bounds toView:nil];
+                if (f.size.width >= 20 && f.size.height >= 16) { btn = v; *stop = YES; }
+            }
+        });
+    }
+    if (!btn) return;
+    lastTapAt = CACurrentMediaTime();
+    BOOL lynxOK = APFudaiLynxTap(btn);
+    if (!lynxOK) APTapView(btn);
+    APLog(@"fudai: close popup %@ text=%@ lynx=%d", NSStringFromClass([btn class]), APFudaiText(btn), lynxOK);
+}
+
 static void APFudaiTick(void) {
     static NSTimeInterval lastEntryTap = 0;
     static NSTimeInterval lastJoinTap = 0;
@@ -2130,6 +2229,14 @@ static void APFudaiTick(void) {
 
     // 一次性诊断：无论福袋面板是否已打开都要拿到类信息/桥方法
     APFudaiDumpClassInfo();
+
+    if (!gFudaiVolumeMuted && gFudaiDrawAt > 0 && gFudaiDrawAt - CACurrentMediaTime() > 1.0 &&
+        (APFudaiFindTextContaining(@"等待开奖") || APFudaiFindTextContaining(@"参与成功"))) {
+        APFudaiMuteForDraw();
+    }
+    if (gFudaiDrawAt > 0 && gFudaiDrawAt - CACurrentMediaTime() <= 1.0) {
+        APFudaiCloseResultPopup();
+    }
 
     UIView *join = APFudaiFindJoin();
     if (join) {
@@ -2163,6 +2270,7 @@ static void APFudaiTick(void) {
                 lastLynxTapAt = CACurrentMediaTime();
                 BOOL lt = APFudaiLynxTap(join);
                 APLog(@"fudai: lynxtap attempt %ld ok=%d", (long)lynxTapCount, lt);
+                if (lt && [t containsString:@"参与福袋"]) APFudaiMuteForDraw();
             }
         }
         BOOL ok = APTapView(join);
@@ -2333,7 +2441,7 @@ __attribute__((constructor)) static void DYYYAPFixInit(void) {
     gLock = [[NSLock alloc] init];
 
     NSString *app = [[NSBundle mainBundle] bundleIdentifier];
-    APLog(@"==== DYYYAPFix v3.52 boot app=%@ ====", app);
+    APLog(@"==== DYYYAPFix v3.53 boot app=%@ ====", app);
     if (![app isEqualToString:@"com.ss.iphone.ugc.Aweme"]) return;
 
     APScanAll("ctor");
