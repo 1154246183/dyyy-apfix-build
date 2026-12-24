@@ -1,4 +1,4 @@
-// DYYYAPFix v3.72 — 抖音 41.4「自动播放下一条」修复
+// DYYYAPFix v3.73 — 抖音 41.4「自动播放下一条」修复
 //
 // v1.2 的经验：15 个开关全部 hook 成功，但一条 advance 都没有 —— 抖音用的是
 // 自研 TTVideoEngine + TTMetalView 渲染，不走 AVPlayerLayer，所以
@@ -1753,39 +1753,52 @@ static void APInstallEngineHook(void) {
     }
 }
 
-static NSMutableArray *gHeapPlayers = nil;
-static NSMutableSet *gHeapValidClasses = nil;
+static uintptr_t gHeapSortClasses[300000];
+static int gHeapClassCount = 0;
+static vm_address_t gHeapFound[512];
+static int gHeapFoundCount = 0;
 
+static int APClassPtrCmp(const void *a, const void *b) {
+    uintptr_t x = *(const uintptr_t *)a, y = *(const uintptr_t *)b;
+    return x < y ? -1 : (x > y ? 1 : 0);
+}
+static int APClassContains(uintptr_t isa) {
+    int lo = 0, hi = gHeapClassCount - 1;
+    while (lo <= hi) {
+        int mid = (lo + hi) / 2;
+        uintptr_t v = gHeapSortClasses[mid];
+        if (v == isa) return 1;
+        if (v < isa) lo = mid + 1; else hi = mid - 1;
+    }
+    return 0;
+}
 static void APZoneEnum(task_t task, void *context, unsigned type, vm_range_t *ranges, unsigned count) {
-    if (!gHeapPlayers || !gHeapValidClasses) return;
     for (unsigned i = 0; i < count; i++) {
         vm_address_t addr = ranges[i].address;
         if (ranges[i].size < 16) continue;
         uintptr_t isa = *(uintptr_t *)addr;
         if (isa < 0x100000) continue;
-        if (![gHeapValidClasses containsObject:@(isa)]) continue;
-        Class c = (__bridge Class)(void *)isa;
+        if (!APClassContains(isa)) continue;
+        Class c = (Class)(void *)isa;
+        if (class_isMetaClass(c)) continue;
         const char *nm = class_getName(c);
         if (!nm) continue;
         if (!(strstr(nm, "Player") || strstr(nm, "TTVideoEngine") || strstr(nm, "Audio") || strstr(nm, "Stream"))) continue;
-        id obj = (__bridge id)(void *)addr;
-        if (gHeapPlayers.count > 300) return;
-        if (![gHeapPlayers containsObject:obj]) [gHeapPlayers addObject:obj];
+        if (gHeapFoundCount < 512) gHeapFound[gHeapFoundCount++] = addr;
     }
 }
-
 static NSArray *APHeapScanPlayers(void) {
     NSMutableArray *found = [NSMutableArray array];
     int n = objc_getClassList(NULL, 0);
-    Class *cls = (Class *)malloc(sizeof(Class) * (size_t)n);
+    if (n <= 0 || n > 300000) return found;
+    Class *cls = malloc(sizeof(Class) * (size_t)n);
     if (!cls) return found;
-    objc_getClassList(cls, n);
-    gHeapValidClasses = [NSMutableSet setWithCapacity:(NSUInteger)n];
-    for (int i = 0; i < n; i++) {
-        if (cls[i]) [gHeapValidClasses addObject:@((uintptr_t)cls[i])];
-    }
+    int got = objc_getClassList(cls, n);
+    for (int i = 0; i < got; i++) gHeapSortClasses[i] = (uintptr_t)cls[i];
+    gHeapClassCount = got;
+    qsort(gHeapSortClasses, (size_t)got, sizeof(uintptr_t), APClassPtrCmp);
     free(cls);
-    gHeapPlayers = found;
+    gHeapFoundCount = 0;
     vm_address_t *zones = NULL;
     unsigned zc = 0;
     malloc_get_all_zones(mach_task_self(), NULL, &zones, &zc);
@@ -1794,12 +1807,14 @@ static NSArray *APHeapScanPlayers(void) {
         if (!z || !z->introspect || !z->introspect->enumerator) continue;
         z->introspect->enumerator(mach_task_self(), NULL, MALLOC_PTR_IN_USE_RANGE_TYPE, (vm_address_t)z, NULL, APZoneEnum);
     }
-    gHeapValidClasses = nil;
-    gHeapPlayers = nil;
+    for (int i = 0; i < gHeapFoundCount; i++) {
+        id o = (__bridge id)(void *)gHeapFound[i];
+        [found addObject:o];
+    }
     return found;
 }
 
-static void APFudaiMuteForDraw(void) {
+static void APFudaiMuteForDraw(void) {static void APFudaiMuteForDraw(void) {
     if (gFudaiVolumeMuted) return;
     static NSTimeInterval lastFail = 0;
     if (lastFail > 0 && CACurrentMediaTime() - lastFail < 2.0) return;
@@ -2952,7 +2967,7 @@ __attribute__((constructor)) static void DYYYAPFixInit(void) {
     gLock = [[NSLock alloc] init];
 
     NSString *app = [[NSBundle mainBundle] bundleIdentifier];
-    APLog(@"==== DYYYAPFix v3.72 boot app=%@ ====", app);
+    APLog(@"==== DYYYAPFix v3.73 boot app=%@ ====", app);
     if (![app isEqualToString:@"com.ss.iphone.ugc.Aweme"]) return;
 
     APScanAll("ctor");
