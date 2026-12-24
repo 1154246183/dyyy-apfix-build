@@ -1784,7 +1784,7 @@ static void APFudaiMuteForDraw(void) {
         BOOL hasMute = [obj respondsToSelector:NSSelectorFromString(@"setMuted:")];
         if (!hasVol && !hasMute) continue;
         @try {
-            id v = nil, u = nil, m = nil, au = nil;
+            id v = nil, u = nil, m = nil;
             if (hasVol) v = [obj valueForKey:@"volume"];
             if ([obj respondsToSelector:NSSelectorFromString(@"userSetVolume")]) {
                 @try { u = [obj valueForKey:@"userSetVolume"]; } @catch (NSException *e) {}
