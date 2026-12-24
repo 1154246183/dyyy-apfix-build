@@ -1,4 +1,4 @@
-// DYYYAPFix v3.50 — 抖音 41.4「自动播放下一条」修复
+// DYYYAPFix v3.51 — 抖音 41.4「自动播放下一条」修复
 //
 // v1.2 的经验：15 个开关全部 hook 成功，但一条 advance 都没有 —— 抖音用的是
 // 自研 TTVideoEngine + TTMetalView 渲染，不走 AVPlayerLayer，所以
@@ -2045,6 +2045,65 @@ static void APFudaiDiag(BOOL foundJoin, BOOL foundEntry) {
           [[texts array] componentsJoinedByString:@"|"]);
 }
 
+static UIView *APFudaiFindLynxView(UIView *v) {
+    for (UIView *a = v; a; a = a.superview) {
+        if ([a respondsToSelector:NSSelectorFromString(@"sendTouchEvent:")]) return a;
+    }
+    return nil;
+}
+
+static BOOL APFudaiLynxTap(UIView *join) {
+    UIView *lv = APFudaiFindLynxView(join);
+    if (!lv) { APLog(@"fudai: lynxtap no lynxview"); return NO; }
+    CGPoint c = CGPointMake(CGRectGetMidX(join.bounds), CGRectGetMidY(join.bounds));
+    CGPoint pt = [join convertPoint:c toView:lv];
+    id tr = nil;
+    @try { tr = [lv valueForKey:@"templateRender"]; } @catch (NSException *e) {}
+    if (!tr) { APLog(@"fudai: lynxtap no templateRender on %@", NSStringFromClass([lv class])); return NO; }
+    id tgt = nil;
+    SEL hts = NSSelectorFromString(@"hitTestInEventHandler:withEvent:");
+    if ([tr respondsToSelector:hts]) {
+        @try {
+            tgt = ((id (*)(id, SEL, CGPoint, UIEvent *))objc_msgSend)(tr, hts, pt, nil);
+        } @catch (NSException *e) { APLog(@"fudai: lynxtap hit err=%@", e.name); }
+    }
+    NSInteger sign = -1;
+    SEL sigs = NSSelectorFromString(@"signature");
+    if (tgt && [tgt respondsToSelector:sigs]) {
+        sign = ((NSInteger (*)(id, SEL))objc_msgSend)(tgt, sigs);
+    }
+    APLog(@"fudai: lynxtap lv=%@ pt={%.1f,%.1f} target=%@ sign=%ld",
+          NSStringFromClass([lv class]), pt.x, pt.y,
+          tgt ? NSStringFromClass([tgt class]) : @"nil", (long)sign);
+    if (sign < 0) return NO;
+    Class tc = NSClassFromString(@"LynxTouchEvent");
+    if (!tc) { APLog(@"fudai: lynxtap no LynxTouchEvent"); return NO; }
+    id ev = nil;
+    SEL inits = NSSelectorFromString(@"initWithName:targetTag:touchPoint:");
+    if ([tc instancesRespondToSelector:inits]) {
+        id allocObj = ((id (*)(id, SEL))objc_msgSend)(tc, NSSelectorFromString(@"alloc"));
+        ev = ((id (*)(id, SEL, NSString *, NSInteger, CGPoint))objc_msgSend)(allocObj, inits, @"tap", sign, pt);
+    }
+    if (!ev) { APLog(@"fudai: lynxtap event init failed"); return NO; }
+    SEL sts = NSSelectorFromString(@"sendTouchEvent:");
+    if ([lv respondsToSelector:sts]) {
+        ((void (*)(id, SEL, id))objc_msgSend)(lv, sts, ev);
+        APLog(@"fudai: lynxtap sent sign=%ld", (long)sign);
+        return YES;
+    }
+    SEL geps = NSSelectorFromString(@"getEngineProxy");
+    if ([tr respondsToSelector:geps]) {
+        id ep = ((id (*)(id, SEL))objc_msgSend)(tr, geps);
+        SEL ssts = NSSelectorFromString(@"sendSyncTouchEvent:");
+        if (ep && [ep respondsToSelector:ssts]) {
+            ((void (*)(id, SEL, id))objc_msgSend)(ep, ssts, ev);
+            APLog(@"fudai: lynxtap sent via proxy sign=%ld", (long)sign);
+            return YES;
+        }
+    }
+    return NO;
+}
+
 static void APFudaiTick(void) {
     static NSTimeInterval lastEntryTap = 0;
     static NSTimeInterval lastJoinTap = 0;
@@ -2080,6 +2139,19 @@ static void APFudaiTick(void) {
         } else if (APFudaiMuted()) {
             static BOOL loggedMuted = NO;
             if (!loggedMuted) { loggedMuted = YES; APLog(@"fudai: muted detected, skip comment"); }
+        }
+        if ([t containsString:@"参与福袋"] || APFudaiConditionDone()) {
+            static NSString *lastLynxTapKey = nil;
+            static NSInteger lynxTapCount = 0;
+            static NSTimeInterval lastLynxTapAt = 0;
+            NSString *lkey = [NSString stringWithFormat:@"%@|%@", gFudaiDrawId ?: @"", t ?: @""];
+            if (![lastLynxTapKey isEqualToString:lkey]) { lastLynxTapKey = lkey; lynxTapCount = 0; }
+            if (lynxTapCount < 3 && (lastLynxTapAt == 0 || CACurrentMediaTime() - lastLynxTapAt > 4.0)) {
+                lynxTapCount++;
+                lastLynxTapAt = CACurrentMediaTime();
+                BOOL lt = APFudaiLynxTap(join);
+                APLog(@"fudai: lynxtap attempt %ld ok=%d", (long)lynxTapCount, lt);
+            }
         }
         BOOL ok = APTapView(join);
         APLog(@"fudai: tap join %@ text=%@ ok=%d",
@@ -2249,7 +2321,7 @@ __attribute__((constructor)) static void DYYYAPFixInit(void) {
     gLock = [[NSLock alloc] init];
 
     NSString *app = [[NSBundle mainBundle] bundleIdentifier];
-    APLog(@"==== DYYYAPFix v3.50 boot app=%@ ====", app);
+    APLog(@"==== DYYYAPFix v3.51 boot app=%@ ====", app);
     if (![app isEqualToString:@"com.ss.iphone.ugc.Aweme"]) return;
 
     APScanAll("ctor");
