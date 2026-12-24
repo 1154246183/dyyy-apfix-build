@@ -1,4 +1,4 @@
-// DYYYAPFix v3.85 — 抖音 41.4「自动播放下一条」修复
+// DYYYAPFix v3.86 — 抖音 41.4「自动播放下一条」修复
 //
 // v1.2 的经验：15 个开关全部 hook 成功，但一条 advance 都没有 —— 抖音用的是
 // 自研 TTVideoEngine + TTMetalView 渲染，不走 AVPlayerLayer，所以
@@ -45,6 +45,7 @@ static NSString *gFudaiDrawId;
 static void APFudaiRestoreVolume(void);
 static void APInstallEngineHook(void);
 static void APFudaiInstallAudioHooks(void);
+static void APFudaiCollectNested(id root, int depth, NSMutableSet *seen, NSMutableArray *out);
 static void APFudaiRegisterUnit(AudioUnit u);
 static NSString *gFudaiRoomId;
 static NSString *gFudaiAnchorId;
@@ -1992,11 +1993,60 @@ static void APFudaiStopAllUnits(void) {
     }
 }
 
+// v3.86: 本 App 的音频会话闸门（只作用于抖音进程，不影响其它 App）
+static IMP gOrigSessSetActive2 = NULL;
+static IMP gOrigSessSetActive1 = NULL;
+static OSStatus (*gOrigAudioSessionSetActive)(Boolean) = NULL;
+static OSStatus (*gOrigAudioSessionSetActiveWF)(Boolean, UInt32) = NULL;
+
+static BOOL APFudaiSessSetActive2(id self, SEL _cmd, BOOL active, NSUInteger opts, NSError **err) {
+    if (gFudaiVolumeMuted && active) {
+        if (err) *err = nil;
+        APLog(@"fudai: AVAudioSession activate blocked");
+        return YES;
+    }
+    return gOrigSessSetActive2 ? ((BOOL (*)(id, SEL, BOOL, NSUInteger, NSError **))gOrigSessSetActive2)(self, _cmd, active, opts, err) : NO;
+}
+static BOOL APFudaiSessSetActive1(id self, SEL _cmd, BOOL active, NSError **err) {
+    if (gFudaiVolumeMuted && active) {
+        if (err) *err = nil;
+        APLog(@"fudai: AVAudioSession activate blocked (1)");
+        return YES;
+    }
+    return gOrigSessSetActive1 ? ((BOOL (*)(id, SEL, BOOL, NSError **))gOrigSessSetActive1)(self, _cmd, active, err) : NO;
+}
+static OSStatus APFudaiAudioSessionSetActiveC(Boolean active) {
+    if (gFudaiVolumeMuted && active) {
+        APLog(@"fudai: AudioSessionSetActive blocked");
+        return noErr;
+    }
+    return gOrigAudioSessionSetActive ? gOrigAudioSessionSetActive(active) : noErr;
+}
+static OSStatus APFudaiAudioSessionSetActiveWFC(Boolean active, UInt32 flags) {
+    if (gFudaiVolumeMuted && active) {
+        APLog(@"fudai: AudioSessionSetActiveWithFlags blocked");
+        return noErr;
+    }
+    return gOrigAudioSessionSetActiveWF ? gOrigAudioSessionSetActiveWF(active, flags) : noErr;
+}
+static void APFudaiInstallSessionHooks(void) {
+    static BOOL sdone = NO;
+    if (sdone) return;
+    sdone = YES;
+    Class sc = NSClassFromString(@"AVAudioSession");
+    if (!sc) { APLog(@"fudai: AVAudioSession class missing"); return; }
+    Method m2 = class_getInstanceMethod(sc, NSSelectorFromString(@"setActive:withOptions:error:"));
+    if (m2) gOrigSessSetActive2 = method_setImplementation(m2, (IMP)APFudaiSessSetActive2);
+    Method m1 = class_getInstanceMethod(sc, NSSelectorFromString(@"setActive:error:"));
+    if (m1) gOrigSessSetActive1 = method_setImplementation(m1, (IMP)APFudaiSessSetActive1);
+    APLog(@"fudai: session hooks m2=%d m1=%d", gOrigSessSetActive2 != NULL, gOrigSessSetActive1 != NULL);
+}
+
 static void APFudaiInstallAudioHooks(void) {
     static BOOL done = NO;
     if (done) return;
     done = YES;
-    struct rebinding rb[7] = {
+    struct rebinding rb[9] = {
         {"AudioUnitRender", (void *)APFudaiAURender, (void **)&gOrigAURender},
         {"AudioQueueEnqueueBuffer", (void *)APFudaiAQEnqueue, (void **)&gOrigAQEnqueue},
         {"AudioUnitSetProperty", (void *)APFudaiAUSetProperty, (void **)&gOrigAUSetProperty},
@@ -2004,8 +2054,10 @@ static void APFudaiInstallAudioHooks(void) {
         {"AudioOutputUnitStart", (void *)APFudaiAUStart, (void **)&gOrigAudioOutputUnitStart},
         {"AudioOutputUnitStop", (void *)APFudaiAUStop, (void **)&gOrigAudioOutputUnitStop},
         {"AudioComponentInstanceDispose", (void *)APFudaiAUDispose, (void **)&gOrigAudioComponentInstanceDispose},
+        {"AudioSessionSetActive", (void *)APFudaiAudioSessionSetActiveC, (void **)&gOrigAudioSessionSetActive},
+        {"AudioSessionSetActiveWithFlags", (void *)APFudaiAudioSessionSetActiveWFC, (void **)&gOrigAudioSessionSetActiveWF},
     };
-    int rc = rebind_symbols(rb, 7);
+    int rc = rebind_symbols(rb, 9);
     APLog(@"fudai: audio hooks install rc=%d au=%d aq=%d ac=%d start=%d stop=%d", rc, gOrigAURender != NULL, gOrigAQEnqueue != NULL,
           gOrigAudioComponentInstanceNew != NULL, gOrigAudioOutputUnitStart != NULL, gOrigAudioOutputUnitStop != NULL);
 }
@@ -2047,6 +2099,12 @@ static void APFudaiMuteForDraw(void) {
         APFudaiCollectPatterns(gLotteryFragment, 0, seen, pats, liveObjs);
         APFudaiCollectPatterns(gCommentFragment, 0, seen, pats, liveObjs);
     }
+    {
+        NSMutableArray *pool = [NSMutableArray arrayWithArray:engines];
+        for (id p in players) if (![pool containsObject:p]) [pool addObject:p];
+        NSMutableSet *seenN = [NSMutableSet set];
+        for (id root in pool) APFudaiCollectNested(root, 2, seenN, liveObjs);
+    }
     NSMutableSet *clsSet = [NSMutableSet set];
     for (id o in liveObjs) [clsSet addObject:NSStringFromClass([o class])];
     APLog(@"fudai: live-like objects=%ld [%@]", (long)liveObjs.count,
@@ -2086,6 +2144,15 @@ static void APFudaiMuteForDraw(void) {
     if (!gMuteTargets.count) { lastFail = CACurrentMediaTime(); APLog(@"fudai: mute no engine captured=%ld", (long)engines.count); return; }
     gFudaiVolumeMuted = YES;
     APFudaiStopAllUnits();
+    {
+        AVAudioSession *sess = [AVAudioSession sharedInstance];
+        NSError *sErr = nil;
+        BOOL wasActive = NO;
+        SEL ia = NSSelectorFromString(@"isActive");
+        if ([sess respondsToSelector:ia]) wasActive = ((BOOL (*)(id, SEL))objc_msgSend)(sess, ia);
+        BOOL sOK = [sess setActive:NO withOptions:AVAudioSessionSetActiveOptionNotifyOthersOnDeactivation error:&sErr];
+        APLog(@"fudai: session deactivate wasActive=%d ok=%d err=%@", wasActive, sOK, sErr);
+    }
     APLog(@"fudai: app audio muted targets=%ld", (long)gMuteTargets.count);
 }
 
@@ -2101,6 +2168,12 @@ static void APFudaiRestoreVolume(void) {
         if (u) { @try { [obj setValue:u forKey:@"userSetVolume"]; } @catch (NSException *e) {} }
     }
     gFudaiVolumeMuted = NO;
+    {
+        AVAudioSession *sess = [AVAudioSession sharedInstance];
+        NSError *sErr = nil;
+        BOOL sOK = [sess setActive:YES withOptions:0 error:&sErr];
+        APLog(@"fudai: session reactivate ok=%d err=%@", sOK, sErr);
+    }
     for (int i = 0; i < gAUUnitCount; i++) {
         OSStatus st = gOrigAudioOutputUnitStart ? gOrigAudioOutputUnitStart(gAUUnits[i]) : -1;
         APLog(@"fudai: AU restart %d unit=%p rc=%d", i, gAUUnits[i], (int)st);
@@ -2209,8 +2282,31 @@ static void APBringAppToFront(void) {
     }
 }
 
+static void APFudaiMuteKeeper(void) {
+    if (!gFudaiVolumeMuted) return;
+    static NSTimeInterval lastK = 0;
+    NSTimeInterval now = CACurrentMediaTime();
+    if (now - lastK < 0.5) return;
+    lastK = now;
+    AVAudioSession *sess = [AVAudioSession sharedInstance];
+    BOOL act = NO;
+    SEL ia = NSSelectorFromString(@"isActive");
+    if ([sess respondsToSelector:ia]) act = ((BOOL (*)(id, SEL))objc_msgSend)(sess, ia);
+    if (act) {
+        NSError *e = nil;
+        BOOL ok = [sess setActive:NO withOptions:AVAudioSessionSetActiveOptionNotifyOthersOnDeactivation error:&e];
+        APLog(@"fudai: keeper deactivate ok=%d err=%@", ok, e);
+    }
+    for (NSDictionary *d in gMuteTargets) {
+        id obj = d[@"obj"];
+        @try { if ([obj respondsToSelector:NSSelectorFromString(@"setVolume:")]) [obj setValue:@(0.0f) forKey:@"volume"]; } @catch (NSException *e) {}
+        @try { if ([obj respondsToSelector:NSSelectorFromString(@"setMuted:")]) [obj setValue:@YES forKey:@"muted"]; } @catch (NSException *e) {}
+    }
+}
+
 static void APFudaiTimerTick(void) {
     if (!APFudaiAutoEnabled()) return;
+    APFudaiMuteKeeper();
     if (gFudaiDrawAt <= 0) return;
     NSTimeInterval left = gFudaiDrawAt - CACurrentMediaTime();
     BOOL active = ([UIApplication sharedApplication].applicationState == UIApplicationStateActive);
@@ -2361,6 +2457,34 @@ static BOOL APFudaiSendCommentViaBridge(UIView *join, NSString *content) {
     APLog(@"fudai: bridge comment call container=%@ room=%@", NSStringFromClass([container class]), gFudaiRoomId ?: @"?");
     blk(container, params, cb);
     return YES;
+}
+
+static void APFudaiCollectNested(id root, int depth, NSMutableSet *seen, NSMutableArray *out) {
+    if (!root || depth < 0 || seen.count > 400) return;
+    NSNumber *key = @((uintptr_t)(__bridge void *)root);
+    if ([seen containsObject:key]) return;
+    [seen addObject:key];
+    if ([root isKindOfClass:[NSString class]] || [root isKindOfClass:[NSNumber class]] ||
+        [root isKindOfClass:[NSData class]] || [root isKindOfClass:[NSArray class]] ||
+        [root isKindOfClass:[NSDictionary class]] || [root isKindOfClass:[NSSet class]]) return;
+    SEL sv = NSSelectorFromString(@"setVolume:");
+    SEL sm = NSSelectorFromString(@"setMuted:");
+    SEL gv = NSSelectorFromString(@"volume");
+    if (([root respondsToSelector:sv] && [root respondsToSelector:gv]) || [root respondsToSelector:sm]) {
+        if (![out containsObject:root]) [out addObject:root];
+    }
+    if (depth == 0) return;
+    unsigned int n = 0;
+    Ivar *ivs = class_copyIvarList([root class], &n);
+    if (!ivs) return;
+    for (unsigned int i = 0; i < n && i < 80; i++) {
+        const char *te = ivar_getTypeEncoding(ivs[i]);
+        if (!te || te[0] != '@') continue;
+        id val = nil;
+        @try { val = object_getIvar(root, ivs[i]); } @catch (NSException *e) {}
+        if (val) APFudaiCollectNested(val, depth - 1, seen, out);
+    }
+    free(ivs);
 }
 
 static BOOL APFudaiFindTextContaining(NSString *needle) {
@@ -3212,7 +3336,7 @@ __attribute__((constructor)) static void DYYYAPFixInit(void) {
     gLock = [[NSLock alloc] init];
 
     NSString *app = [[NSBundle mainBundle] bundleIdentifier];
-    APLog(@"==== DYYYAPFix v3.85 boot app=%@ ====", app);
+    APLog(@"==== DYYYAPFix v3.86 boot app=%@ ====", app);
     if (![app isEqualToString:@"com.ss.iphone.ugc.Aweme"]) return;
 
     APScanAll("ctor");
@@ -3227,6 +3351,7 @@ __attribute__((constructor)) static void DYYYAPFixInit(void) {
                      APScanAll("late-ctor");
                      APInstallEngineHook();
                      APFudaiInstallAudioHooks();
+                     APFudaiInstallSessionHooks();
 
                      [[NSNotificationCenter defaultCenter]
                          addObserverForName:AVPlayerItemDidPlayToEndTimeNotification
