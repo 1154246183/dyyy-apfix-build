@@ -1,4 +1,4 @@
-// DYYYAPFix v3.92 — 抖音 41.4「自动播放下一条」修复
+// DYYYAPFix v3.93 — 抖音 41.4「自动播放下一条」修复
 //
 // v1.2 的经验：15 个开关全部 hook 成功，但一条 advance 都没有 —— 抖音用的是
 // 自研 TTVideoEngine + TTMetalView 渲染，不走 AVPlayerLayer，所以
@@ -23,6 +23,7 @@
 #import <objc/message.h>
 #import <UIKit/UIKit.h>
 #import <AVFoundation/AVFoundation.h>
+#import <MediaPlayer/MediaPlayer.h>
 #import <QuartzCore/QuartzCore.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -2125,6 +2126,52 @@ static void APFudaiInstallAudioHooks(void) {
           gOrigAudioComponentInstanceNew != NULL, gOrigAudioOutputUnitStart != NULL, gOrigAudioOutputUnitStop != NULL);
 }
 
+// v3.93: 系统媒体音量兜底（MPVolumeView slider），应用退到后台自动还原，回前台再压下
+static MPVolumeView *gSysVolView = nil;
+static UISlider *gSysVolSlider = nil;
+static float gSavedSysVol = -1.0f;
+
+static UISlider *APFudaiFindSysSlider(void) {
+    if (gSysVolSlider) return gSysVolSlider;
+    if (!gSysVolView) {
+        UIWindow *host = nil;
+        for (UIWindow *w in APAllWindows()) { if (w.rootViewController) { host = w; break; } }
+        if (!host) return nil;
+        gSysVolView = [[MPVolumeView alloc] initWithFrame:CGRectMake(-300, -100, 120, 30)];
+        gSysVolView.hidden = NO;
+        gSysVolView.alpha = 0.01;
+        [host.rootViewController.view addSubview:gSysVolView];
+    }
+    for (UIView *v in gSysVolView.subviews) {
+        if ([v isKindOfClass:[UISlider class]]) { gSysVolSlider = (UISlider *)v; break; }
+    }
+    return gSysVolSlider;
+}
+static void APFudaiSysVolSet(float v) {
+    UISlider *sl = APFudaiFindSysSlider();
+    if (!sl) { APLog(@"fudai: sysvol slider missing"); return; }
+    sl.value = v;
+    [sl sendActionsForControlEvents:UIControlEventValueChanged];
+    [sl sendActionsForControlEvents:UIControlEventTouchUpInside];
+    APLog(@"fudai: sysvol set %.2f", v);
+}
+static void APFudaiSysVolMute(void) {
+    UISlider *sl = APFudaiFindSysSlider();
+    if (!sl) {
+        if (gFudaiVolumeMuted) dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.3 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ if (gFudaiVolumeMuted) APFudaiSysVolMute(); });
+        return;
+    }
+    if (gSavedSysVol < 0) gSavedSysVol = sl.value;
+    APFudaiSysVolSet(0.0f);
+}
+static void APFudaiSysVolRestore(void) {
+    if (gSavedSysVol < 0) return;
+    float v = gSavedSysVol;
+    gSavedSysVol = -1.0f;
+    APFudaiSysVolSet(v);
+    APLog(@"fudai: sysvol restored %.2f", v);
+}
+
 static void APFudaiMuteForDraw(void) {
     if (gFudaiVolumeMuted) return;
     static NSTimeInterval lastFail = 0;
@@ -2211,6 +2258,7 @@ static void APFudaiMuteForDraw(void) {
     if (!gMuteTargets.count) APLog(@"fudai: mute no engine captured=%ld (continue with AU/session mute)", (long)engines.count);
     gFudaiVolumeMuted = YES;
     APFudaiStopAllUnits();
+    APFudaiSysVolMute();
     {
         AVAudioSession *sess = [AVAudioSession sharedInstance];
         NSError *sErr = nil;
@@ -2226,6 +2274,7 @@ static void APFudaiMuteForDraw(void) {
 static void APFudaiRestoreVolume(void) {
     if (!gFudaiVolumeMuted || gFudaiManualMuted) return;
     gFudaiVolumeMuted = NO;
+    APFudaiSysVolRestore();
     for (NSDictionary *d in gMuteTargets) {
         id obj = d[@"obj"];
         NSNumber *v = d[@"vol"];
@@ -3436,7 +3485,7 @@ __attribute__((constructor)) static void DYYYAPFixInit(void) {
     gLock = [[NSLock alloc] init];
 
     NSString *app = [[NSBundle mainBundle] bundleIdentifier];
-    APLog(@"==== DYYYAPFix v3.92 boot app=%@ ====", app);
+    APLog(@"==== DYYYAPFix v3.93 boot app=%@ ====", app);
     if (![app isEqualToString:@"com.ss.iphone.ugc.Aweme"]) return;
 
     APScanAll("ctor");
@@ -3478,6 +3527,12 @@ __attribute__((constructor)) static void DYYYAPFixInit(void) {
                      dispatch_resume(gTimer);
                      APLog(@"poll timer started (live limit %.0fs)", APLiveLimitSeconds());
                      APFudaiInstallToggle();
+                     [[NSNotificationCenter defaultCenter] addObserverForName:UIApplicationWillResignActiveNotification object:nil queue:[NSOperationQueue mainQueue] usingBlock:^(NSNotification *n) {
+                         if (gFudaiVolumeMuted) { APFudaiSysVolRestore(); APLog(@"fudai: resign -> sysvol restore"); }
+                     }];
+                     [[NSNotificationCenter defaultCenter] addObserverForName:UIApplicationDidBecomeActiveNotification object:nil queue:[NSOperationQueue mainQueue] usingBlock:^(NSNotification *n) {
+                         if (gFudaiVolumeMuted) { APFudaiSysVolMute(); APLog(@"fudai: active -> sysvol mute"); }
+                     }];
 
                      // 自检：启动 1.5s 后确认 tick 真的在跑
                      dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.5 * NSEC_PER_SEC)),
