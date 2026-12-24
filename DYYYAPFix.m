@@ -1,4 +1,4 @@
-// DYYYAPFix v4.02 — 抖音 41.4「自动播放下一条」修复
+// DYYYAPFix v4.03 — 抖音 41.4「自动播放下一条」修复
 //
 // v1.2 的经验：15 个开关全部 hook 成功，但一条 advance 都没有 —— 抖音用的是
 // 自研 TTVideoEngine + TTMetalView 渲染，不走 AVPlayerLayer，所以
@@ -2412,6 +2412,8 @@ static int APFudaiSweepInstances(NSArray<Class> *classes, int maxPerClass, NSMut
                     if (totals[hit] >= maxPerClass) continue;
                     id cand = (__bridge id)(void *)(uintptr_t)(region + off + j);
                     if (object_getClass(cand) != clsArr[hit]) continue;
+                    size_t msz = malloc_size((const void *)cand);
+                    if (msz == 0 || msz < class_getInstanceSize(clsArr[hit])) continue;
                     if ([out indexOfObjectIdenticalTo:cand] == NSNotFound) {
                         [out addObject:cand];
                         totals[hit]++; found++;
@@ -2459,6 +2461,8 @@ static void APFudaiScanForMPInstances(void) {
                     uintptr_t ca = (uintptr_t)(region + off + j);
                     id cand = (__bridge id)(void *)ca;
                     if (object_getClass(cand) == target) {
+                        size_t msz = malloc_size((const void *)cand);
+                        if (msz == 0 || msz < class_getInstanceSize(target)) continue;
                         [gMPObjects addObject:cand];
                         found++;
                         APLog(@"fudai: MP heap hit addr=%p class=%@", (void *)ca, NSStringFromClass(target));
@@ -3899,7 +3903,7 @@ __attribute__((constructor)) static void DYYYAPFixInit(void) {
     gLock = [[NSLock alloc] init];
 
     NSString *app = [[NSBundle mainBundle] bundleIdentifier];
-    APLog(@"==== DYYYAPFix v4.02 boot app=%@ ====", app);
+    APLog(@"==== DYYYAPFix v4.03 boot app=%@ ====", app);
     if (![app isEqualToString:@"com.ss.iphone.ugc.Aweme"]) return;
 
     APScanAll("ctor");
