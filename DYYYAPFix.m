@@ -1,4 +1,4 @@
-// DYYYAPFix v3.80 — 抖音 41.4「自动播放下一条」修复
+// DYYYAPFix v3.81 — 抖音 41.4「自动播放下一条」修复
 //
 // v1.2 的经验：15 个开关全部 hook 成功，但一条 advance 都没有 —— 抖音用的是
 // 自研 TTVideoEngine + TTMetalView 渲染，不走 AVPlayerLayer，所以
@@ -44,6 +44,7 @@ static NSInteger gFudaiEntryTaps;
 static NSString *gFudaiDrawId;
 static void APFudaiRestoreVolume(void);
 static void APInstallEngineHook(void);
+static void APFudaiInstallAudioHooks(void);
 static NSString *gFudaiRoomId;
 static NSString *gFudaiAnchorId;
 static NSString *APDigitsAfter(NSString *s, NSString *key);
@@ -1901,6 +1902,12 @@ static OSStatus APFudaiRenderCallback(void *inRefCon, AudioUnitRenderActionFlags
             if (b->mData && b->mDataByteSize) memset(b->mData, 0, b->mDataByteSize);
         }
     }
+    static NSTimeInterval lastCbLog = 0;
+    if (CACurrentMediaTime() - lastCbLog > 2.0) {
+        lastCbLog = CACurrentMediaTime();
+        APLog(@"fudai: AU cb muted=%d frames=%u bufs=%u", gFudaiVolumeMuted, inNumberFrames,
+              ioData ? ioData->mNumberBuffers : 0);
+    }
     return st;
 }
 static OSStatus APFudaiAUSetProperty(AudioUnit unit, AudioUnitPropertyID pid, AudioUnitScope scope,
@@ -3109,10 +3116,11 @@ __attribute__((constructor)) static void DYYYAPFixInit(void) {
     gLock = [[NSLock alloc] init];
 
     NSString *app = [[NSBundle mainBundle] bundleIdentifier];
-    APLog(@"==== DYYYAPFix v3.80 boot app=%@ ====", app);
+    APLog(@"==== DYYYAPFix v3.81 boot app=%@ ====", app);
     if (![app isEqualToString:@"com.ss.iphone.ugc.Aweme"]) return;
 
     APScanAll("ctor");
+    APFudaiInstallAudioHooks();
     // 注意：通知嗅探、播放器探测、轮询计时器都不能放在 ctor 里。
     // ctor 阶段 dyld 还在跑镜像初始化，此时调用 class_getInstanceMethod
     // 会触发类的 +initialize / 方法决议，直接崩在启动阶段（v1.3 教训）。
