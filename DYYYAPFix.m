@@ -1,4 +1,4 @@
-// DYYYAPFix v3.69 — 抖音 41.4「自动播放下一条」修复
+// DYYYAPFix v3.70 — 抖音 41.4「自动播放下一条」修复
 //
 // v1.2 的经验：15 个开关全部 hook 成功，但一条 advance 都没有 —— 抖音用的是
 // 自研 TTVideoEngine + TTMetalView 渲染，不走 AVPlayerLayer，所以
@@ -1676,6 +1676,17 @@ static id APHookTTVEAlloc(id self, SEL _cmd) {
     return obj;
 }
 
+static IMP gOrigTVESetVol = NULL;
+static IMP gOrigTVESetMuted = NULL;
+static void APHookTVESetVol(id self, SEL _cmd, float v) {
+    float vv = gFudaiVolumeMuted ? 0.0f : v;
+    if (gOrigTVESetVol) ((void (*)(id, SEL, float))gOrigTVESetVol)(self, _cmd, vv);
+}
+static void APHookTVESetMuted(id self, SEL _cmd, BOOL m) {
+    BOOL mm = gFudaiVolumeMuted ? YES : m;
+    if (gOrigTVESetMuted) ((void (*)(id, SEL, BOOL))gOrigTVESetMuted)(self, _cmd, mm);
+}
+
 static void APInstallEngineHook(void) {
     if (gEngineHookTried) return;
     gEngineHookTried = YES;
@@ -1699,6 +1710,16 @@ static void APInstallEngineHook(void) {
         }
     }
     APLog(@"fudai: TTVideoEngine alloc hooked=%d", gOrigTTVEAlloc != NULL);
+    Method msv = class_getInstanceMethod(c, NSSelectorFromString(@"setVolume:"));
+    if (msv) {
+        APLog(@"fudai: TTVideoEngine setVolume enc=%s", method_getTypeEncoding(msv));
+        gOrigTVESetVol = method_setImplementation(msv, (IMP)APHookTVESetVol);
+    }
+    Method msm = class_getInstanceMethod(c, NSSelectorFromString(@"setMuted:"));
+    if (msm) {
+        APLog(@"fudai: TTVideoEngine setMuted enc=%s", method_getTypeEncoding(msm));
+        gOrigTVESetMuted = method_setImplementation(msm, (IMP)APHookTVESetMuted);
+    }
     unsigned int mn = 0;
     Method *ms2 = class_copyMethodList(c, &mn);
     NSMutableArray<NSString *> *vols = [NSMutableArray array];
@@ -1960,6 +1981,17 @@ static void APFudaiTimerTick(void) {
         for (NSDictionary *d in gMuteTargets) {
             id o = d[@"obj"];
             @try { [o setValue:@(0.0f) forKey:@"volume"]; } @catch (NSException *e) {}
+        }
+        static NSTimeInterval lastSessLog = 0;
+        if (CACurrentMediaTime() - lastSessLog > 2.0) {
+            lastSessLog = CACurrentMediaTime();
+            AVAudioSession *ss = [AVAudioSession sharedInstance];
+            APLog(@"fudai: mute session active=%d cat=%@", ss.isActive, ss.category);
+            if (ss.isActive) {
+                NSError *e = nil;
+                BOOL ok = [ss setActive:NO withOptions:AVAudioSessionSetActiveOptionNotifyOthersOnDeactivation error:&e];
+                APLog(@"fudai: re-deactivate=%d err=%@", ok, e.localizedDescription ?: @"-");
+            }
         }
     }
     if (!gFudaiTenWarned && left <= 10.0 && left > -2.0) {
@@ -2847,7 +2879,7 @@ __attribute__((constructor)) static void DYYYAPFixInit(void) {
     gLock = [[NSLock alloc] init];
 
     NSString *app = [[NSBundle mainBundle] bundleIdentifier];
-    APLog(@"==== DYYYAPFix v3.69 boot app=%@ ====", app);
+    APLog(@"==== DYYYAPFix v3.70 boot app=%@ ====", app);
     if (![app isEqualToString:@"com.ss.iphone.ugc.Aweme"]) return;
 
     APScanAll("ctor");
