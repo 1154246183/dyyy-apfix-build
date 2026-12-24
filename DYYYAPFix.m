@@ -1,4 +1,4 @@
-// DYYYAPFix v3.51 — 抖音 41.4「自动播放下一条」修复
+// DYYYAPFix v3.52 — 抖音 41.4「自动播放下一条」修复
 //
 // v1.2 的经验：15 个开关全部 hook 成功，但一条 advance 都没有 —— 抖音用的是
 // 自研 TTVideoEngine + TTMetalView 渲染，不走 AVPlayerLayer，所以
@@ -34,6 +34,7 @@
 static NSTimeInterval gFudaiDrawAt;
 static BOOL gFudaiPreWarned;
 static BOOL gFudaiEndWarned;
+static BOOL gFudaiSecondWarned;
 static NSString *gFudaiDrawId;
 static NSString *gFudaiRoomId;
 static NSString *gFudaiAnchorId;
@@ -1158,6 +1159,7 @@ static BOOL APShortTouchClick(UIView *view) {
                         gFudaiDrawId = lotteryId;
                         gFudaiPreWarned = NO;
                         gFudaiEndWarned = NO;
+                        gFudaiSecondWarned = NO;
                     }
                     gFudaiDrawAt = CACurrentMediaTime() + (draw - cur);
                     APLog(@"fudai: draw timer set remain=%.0fs lottery=%@", draw - cur, lotteryId ?: @"?");
@@ -1466,6 +1468,7 @@ static void APFudaiDumpA11y(void) {
 static NSTimeInterval gFudaiDrawAt = 0;   // CACurrentMediaTime 基准的到点时刻
 static BOOL gFudaiPreWarned = NO;
 static BOOL gFudaiEndWarned = NO;
+static BOOL gFudaiSecondWarned = NO;
 static NSString *gFudaiDrawId = nil;
 
 static NSString *APDigitsAfter(NSString *s, NSString *key) {
@@ -1481,6 +1484,10 @@ static NSString *APDigitsAfter(NSString *s, NSString *key) {
 }
 
 static void APBringAppToFront(void) {
+    NSString *flag = [NSTemporaryDirectory() stringByAppendingPathComponent:@"DYYYAPFix-fg.flag"];
+    NSError *we = nil;
+    [@"1" writeToFile:flag atomically:YES encoding:NSUTF8StringEncoding error:&we];
+    APLog(@"fudai: bringToFront state=%ld flag=%d", (long)[UIApplication sharedApplication].applicationState, we == nil);
     static void *sbh = NULL;
     if (!sbh) sbh = dlopen("/System/Library/PrivateFrameworks/SpringBoardServices.framework/SpringBoardServices", RTLD_NOW);
     if (sbh) {
@@ -1513,12 +1520,17 @@ static void APFudaiTimerTick(void) {
     if (!gFudaiPreWarned && left <= 5.0 && left > -2.0) {
         gFudaiPreWarned = YES;
         APLog(@"fudai: 5s before draw left=%.1f active=%d", left, active);
-        if (!active) APBringAppToFront();
+        APBringAppToFront();
+    }
+    if (!gFudaiSecondWarned && left <= 2.0 && left > -2.0) {
+        gFudaiSecondWarned = YES;
+        APLog(@"fudai: 2s before draw left=%.1f active=%d", left, active);
+        APBringAppToFront();
     }
     if (!gFudaiEndWarned && left <= 0.0) {
         gFudaiEndWarned = YES;
         APLog(@"fudai: draw time reached left=%.1f active=%d", left, active);
-        if (!active) APBringAppToFront();
+        APBringAppToFront();
     }
 }
 
@@ -2321,7 +2333,7 @@ __attribute__((constructor)) static void DYYYAPFixInit(void) {
     gLock = [[NSLock alloc] init];
 
     NSString *app = [[NSBundle mainBundle] bundleIdentifier];
-    APLog(@"==== DYYYAPFix v3.51 boot app=%@ ====", app);
+    APLog(@"==== DYYYAPFix v3.52 boot app=%@ ====", app);
     if (![app isEqualToString:@"com.ss.iphone.ugc.Aweme"]) return;
 
     APScanAll("ctor");
